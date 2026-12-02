@@ -49,7 +49,7 @@ Then the project tooling: `CLAUDE.md`, `.claude/` (git-branch guard and format h
                            ▼
                  agent/loop.py   run_agent(conversation, ctx)       ← async
                   │      │
-                  │      └── agent/llm.py   OllamaClient.chat(messages, tools)  (httpx.AsyncClient)
+                  │      └── agent/llm.py   OpenAICompatLLM.chat(messages, tools)  (AsyncOpenAI → Ollama /v1)
                   ▼
                  agent/tools.py  — narrow, validated tool functions
                   ├── list_report_types()
@@ -78,7 +78,7 @@ at the end as a second "transport" over the same `agent/tools.py`.
 
 **D2. Async agent core, sync pipeline.**
 - The agent loop spends its time waiting on Ollama and Slack → `async def`,
-  `httpx.AsyncClient`.
+  `AsyncOpenAI`.
 - The pipeline (BigQuery, psycopg, Google APIs via `requests`) stays sync. It is
   only ever called through `await asyncio.to_thread(...)`, never directly from an
   `async def`. Rule of thumb: *every blocking call in an async function is a bug
@@ -115,8 +115,16 @@ trimmed to the last ~20 messages; at most N concurrent pipeline jobs
 (`asyncio.Semaphore(1)` — local Ollama is the bottleneck anyway).
 
 **D8. A thin LLM interface so the loop is testable.** `class LLM(Protocol):
-async def chat(messages, tools) -> dict`. `OllamaClient` implements it; tests use
-a `ScriptedLLM` that returns canned replies. Swapping to a bigger model later is one class.
+async def chat(messages, tools) -> AssistantTurn`. `OpenAICompatLLM` implements it with
+the OpenAI SDK against Ollama's OpenAI-compatible `/v1` (chosen in the Phase 2 spec, so the
+same client can later point at any compatible server); tests use a `ScriptedLLM` that
+returns canned turns. `reasoning_effort="none"` turns off qwen3.5 thinking: ~1.5 s per turn
+instead of ~10 s.
+
+**D10. Facts the model must get right are computed in code.** Learned in Phase 2: with
+examples alone, `qwen3.5:4b` resolved "October" to the wrong year; given a month-name →
+YYYY-MM table built in Python, it got every month right. Same idea as the insights step
+(pre-formatted numbers): don't ask a small model to do arithmetic you can hand it.
 
 **D9. Tests ship with the code, evals are separate.** Each phase's DoD includes its
 tests (unit / integration / agent, per `CLAUDE.md` § Testing). Model *behaviour* — does
@@ -167,7 +175,7 @@ New package `agent/`:
 
 | File | Contents |
 |------|----------|
-| `agent/llm.py` | `LLM` protocol, `OllamaClient` (httpx async, `tools=`, `think=False`, temp 0, timeout) |
+| `agent/llm.py` | `LLM` protocol, `OpenAICompatLLM` (`AsyncOpenAI` → Ollama `/v1`, `reasoning_effort="none"`, temp 0, timeout) |
 | `agent/tools.py` | Tool JSON schemas built from `REPORTS`; `parse_month`; the four tool functions (async, blocking parts in `to_thread`); `execute_tool(name, args, ctx)` with the error-to-dict wrapper |
 | `agent/jobs.py` | `JobRunner`: `submit(run, notify)` creates a task, keeps a reference in a `set`, semaphore for concurrency, catches and reports exceptions |
 | `agent/loop.py` | `AgentContext` (notify, confirm, job runner); `system_prompt()`; `async run_agent(messages, ctx, llm) -> str` with step limit and tool-call dispatch |
