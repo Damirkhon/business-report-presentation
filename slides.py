@@ -16,6 +16,10 @@ DRIVE = "https://www.googleapis.com/drive/v3/files"
 SLIDES = "https://slides.googleapis.com/v1/presentations"
 
 
+def deck_url(deck_id: str) -> str:
+    return f"https://docs.google.com/presentation/d/{deck_id}/edit"
+
+
 def session() -> AuthorizedSession:
     creds, _ = google.auth.default(scopes=SCOPES)
     return AuthorizedSession(creds)

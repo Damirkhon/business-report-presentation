@@ -4,6 +4,7 @@ from datetime import date
 
 from pipeline import run_report
 from reports import REPORTS
+from slides import deck_url
 
 
 def main(argv: list[str]) -> None:
@@ -11,7 +12,7 @@ def main(argv: list[str]) -> None:
         types = ", ".join(sorted(REPORTS))
         sys.exit(f"Usage: python main.py <report_type> <YYYY-MM-01>\nReport types: {types}")
     deck_id = run_report(argv[1], date.fromisoformat(argv[2]))
-    print(f"Deck ready: https://docs.google.com/presentation/d/{deck_id}/edit")
+    print(f"Deck ready: {deck_url(deck_id)}")
 
 
 if __name__ == "__main__":
