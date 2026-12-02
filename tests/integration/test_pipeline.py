@@ -1,0 +1,214 @@
+from datetime import date
+from typing import Any
+
+import psycopg
+import pytest
+
+import pipeline
+from insights import Insights, NeedsReview
+from reports import REPORTS
+
+pytestmark = pytest.mark.docker
+
+OCT = date(2026, 10, 1)
+TEMPLATE = "tmpl-123"
+INSIGHTS = Insights(headline="h", insights=["a", "b", "c"], recommendation="r")
+
+
+class Calls:
+    def __init__(self) -> None:
+        self.build: list[date] = []
+        self.insights: list[tuple] = []
+        self.deck: list[tuple] = []
+
+
+@pytest.fixture
+def stubs(database_url: str, monkeypatch: pytest.MonkeyPatch) -> Calls:
+    """Stub every slow seam of the mbr report; tests override pieces to fail."""
+    calls = Calls()
+    mbr = REPORTS["mbr"]
+    monkeypatch.setenv(mbr.template_env, TEMPLATE)
+
+    def build(month: date) -> str:
+        calls.build.append(month)
+        return "REPORT"
+
+    def generate_insights(facts: dict, title: str, guidance: str, year: int) -> Insights:
+        calls.insights.append((facts, title, guidance, year))
+        return INSIGHTS
+
+    def create_deck(
+        template_id: str, report_key: str, title: str, month: date, values: dict[str, str]
+    ) -> str:
+        calls.deck.append((template_id, report_key, title, month, values))
+        return "deck-xyz"
+
+    monkeypatch.setattr(mbr, "build", build)
+    monkeypatch.setattr(mbr, "facts_for_llm", lambda report: {"facts_of": report})
+    monkeypatch.setattr(mbr, "placeholder_values", lambda report, ins: {"headline": ins.headline})
+    monkeypatch.setattr(pipeline, "generate_insights", generate_insights)
+    monkeypatch.setattr(pipeline, "create_deck", create_deck)
+    return calls
+
+
+def runs(conn: psycopg.Connection) -> list[tuple[Any, ...]]:
+    return conn.execute(
+        "SELECT report_type, month, status, step, deck_id, error, finished_at "
+        "FROM report_runs ORDER BY id"
+    ).fetchall()
+
+
+def test_run_report_succeeds_and_returns_deck_id(stubs: Calls, conn: psycopg.Connection) -> None:
+    assert pipeline.run_report("mbr", OCT) == "deck-xyz"
+
+    [(rtype, month, status, step, deck_id, error, finished_at)] = runs(conn)
+    assert (rtype, month, status, step, deck_id, error) == (
+        "mbr",
+        OCT,
+        "succeeded",
+        "slides",
+        "deck-xyz",
+        None,
+    )
+    assert finished_at is not None
+
+
+def test_seams_receive_expected_arguments(stubs: Calls) -> None:
+    mbr = REPORTS["mbr"]
+    pipeline.run_report("mbr", OCT)
+
+    assert stubs.build == [OCT]
+    assert stubs.insights == [({"facts_of": "REPORT"}, mbr.title, mbr.llm_guidance, 2026)]
+    assert stubs.deck == [(TEMPLATE, "mbr", mbr.title, OCT, {"headline": "h"})]
+
+
+def test_claim_run_returns_run_and_records_running(stubs: Calls, conn: psycopg.Connection) -> None:
+    run = pipeline.claim_run("mbr", OCT)
+
+    assert run == pipeline.Run(run_id=run.run_id, report_key="mbr", month=OCT, template_id=TEMPLATE)
+    assert runs(conn) == [("mbr", OCT, "running", "started", None, None, None)]
+    assert stubs.build == []  # claiming does no slow work
+
+
+def test_claim_twice_is_already_running(stubs: Calls, conn: psycopg.Connection) -> None:
+    pipeline.claim_run("mbr", OCT)
+    with pytest.raises(RuntimeError, match="already running"):
+        pipeline.claim_run("mbr", OCT)
+    assert len(runs(conn)) == 1
+
+
+def test_execute_after_claim(stubs: Calls, conn: psycopg.Connection) -> None:
+    run = pipeline.claim_run("mbr", OCT)
+    assert pipeline.execute_run(run) == "deck-xyz"
+    assert runs(conn)[0][2:5] == ("succeeded", "slides", "deck-xyz")
+
+
+@pytest.mark.parametrize(
+    ("seam", "step"), [("build", "build"), ("insights", "insights"), ("deck", "slides")]
+)
+def test_exception_marks_failed_and_reraises(
+    stubs: Calls,
+    conn: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    seam: str,
+    step: str,
+) -> None:
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError(f"{seam} exploded")
+
+    target = {
+        "build": (REPORTS["mbr"], "build"),
+        "insights": (pipeline, "generate_insights"),
+        "deck": (pipeline, "create_deck"),
+    }[seam]
+    monkeypatch.setattr(*target, boom)
+
+    with pytest.raises(ValueError, match=f"{seam} exploded"):
+        pipeline.run_report("mbr", OCT)
+
+    [(_, _, status, recorded_step, deck_id, error, finished_at)] = runs(conn)
+    assert status == "failed"
+    assert recorded_step == step
+    assert deck_id is None
+    assert error == repr(ValueError(f"{seam} exploded"))
+    assert finished_at is not None
+
+
+def test_failed_error_is_truncated(
+    stubs: Calls, conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(month: date) -> None:
+        raise RuntimeError("x" * 5000)
+
+    monkeypatch.setattr(REPORTS["mbr"], "build", boom)
+    with pytest.raises(RuntimeError):
+        pipeline.run_report("mbr", OCT)
+    assert len(runs(conn)[0][5]) == 1000
+
+
+def test_needs_review(
+    stubs: Calls, conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def review(*args: Any) -> Insights:
+        raise NeedsReview("LLM output failed validation")
+
+    monkeypatch.setattr(pipeline, "generate_insights", review)
+
+    with pytest.raises(NeedsReview):
+        pipeline.run_report("mbr", OCT)
+
+    [(_, _, status, step, deck_id, error, finished_at)] = runs(conn)
+    assert (status, step, deck_id, error) == (
+        "needs_review",
+        "insights",
+        None,
+        "LLM output failed validation",
+    )
+    assert finished_at is not None
+    assert stubs.deck == []
+
+
+def test_new_claim_allowed_after_failure(
+    stubs: Calls, conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(month: date) -> None:
+        raise RuntimeError("bq down")
+
+    with monkeypatch.context() as m:
+        m.setattr(REPORTS["mbr"], "build", boom)
+        with pytest.raises(RuntimeError):
+            pipeline.run_report("mbr", OCT)
+
+    assert pipeline.run_report("mbr", OCT) == "deck-xyz"
+    assert [r[2] for r in runs(conn)] == ["failed", "succeeded"]
+
+
+def test_unknown_report_type_creates_no_row(stubs: Calls, conn: psycopg.Connection) -> None:
+    with pytest.raises(ValueError, match="Unknown report type 'nope'"):
+        pipeline.run_report("nope", OCT)
+    assert runs(conn) == []
+
+
+def test_missing_template_env_creates_no_row(
+    stubs: Calls, conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MBR_TEMPLATE_ID")
+    with pytest.raises(RuntimeError, match="Set MBR_TEMPLATE_ID"):
+        pipeline.run_report("mbr", OCT)
+    assert runs(conn) == []
+
+
+def test_empty_template_env_creates_no_row(
+    stubs: Calls, conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MBR_TEMPLATE_ID", "")
+    with pytest.raises(RuntimeError, match="Set MBR_TEMPLATE_ID"):
+        pipeline.claim_run("mbr", OCT)
+    assert runs(conn) == []
+
+
+def test_month_not_first_day_creates_no_row(stubs: Calls, conn: psycopg.Connection) -> None:
+    with pytest.raises(ValueError, match="first day of a month"):
+        pipeline.run_report("mbr", date(2026, 10, 15))
+    assert runs(conn) == []
+    assert stubs.build == []
