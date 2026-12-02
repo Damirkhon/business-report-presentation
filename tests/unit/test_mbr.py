@@ -51,6 +51,21 @@ def report(
     )
 
 
+# --- zero is a value, not "missing" ----------------------------------------------------
+
+
+def test_zero_attainment_is_shown_not_na() -> None:
+    r = report(attainment=Decimal("0.0"))
+    assert MBR.facts_for_llm(r)["target_attainment"] == "0.0%"
+    assert MBR.placeholder_values(r, INSIGHTS)["attainment"] == "0.0%"
+
+
+def test_zero_target_is_shown_not_na() -> None:
+    r = report(target=Decimal("0.00"), attainment=None)
+    assert MBR.facts_for_llm(r)["revenue_target"] == "0.00"
+    assert MBR.placeholder_values(r, INSIGHTS)["target"] == "0.00"
+
+
 # --- pct_change / previous_month -------------------------------------------------------
 
 

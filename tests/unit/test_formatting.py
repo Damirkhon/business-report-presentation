@@ -32,6 +32,30 @@ def test_pct(value: Decimal | None, expected: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("0.125"), "0.13"),  # half-even would give 0.12
+        (Decimal("2.345"), "2.35"),
+        (Decimal("-0.125"), "-0.13"),  # half-up rounds away from zero
+    ],
+)
+def test_money_rounds_half_up(value: Decimal, expected: str) -> None:
+    assert money(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("0.25"), "+0.3%"),  # half-even would give +0.2%
+        (Decimal("12.45"), "+12.5%"),
+        (Decimal("-0.25"), "-0.3%"),
+    ],
+)
+def test_pct_rounds_half_up(value: Decimal, expected: str) -> None:
+    assert pct(value) == expected
+
+
+@pytest.mark.parametrize(
     ("part", "total", "expected"),
     [
         (Decimal(25), Decimal(100), "25.0%"),

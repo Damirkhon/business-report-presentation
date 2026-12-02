@@ -6,7 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from google.cloud import bigquery
 
 from bq import run_query
-from formatting import money, pct, share
+from formatting import TENTH, money, pct, share
 from insights import Insights
 from sheets import read_targets
 
@@ -148,6 +148,17 @@ def build_report(month: date, targets: dict[date, Decimal]) -> MonthlyReport:
     )
 
 
+def target_text(r: MonthlyReport) -> str:
+    # `is not None`, not truthiness: a zero target is a value, not "missing".
+    return "n/a" if r.revenue_target is None else money(r.revenue_target)
+
+
+def attainment_text(r: MonthlyReport) -> str:
+    if r.target_attainment_pct is None:
+        return "n/a"
+    return f"{r.target_attainment_pct.quantize(TENTH, ROUND_HALF_UP)}%"
+
+
 class MonthlyBusinessReview:
     key = "mbr"
     title = "Business Review"
@@ -174,10 +185,8 @@ class MonthlyBusinessReview:
             "month": r.month.strftime("%B %Y"),
             "revenue": money(total),
             "revenue_change_vs_previous_month": pct(r.revenue.change_pct),
-            "revenue_target": money(r.revenue_target) if r.revenue_target else "n/a",
-            "target_attainment": f"{r.target_attainment_pct}%"
-            if r.target_attainment_pct
-            else "n/a",
+            "revenue_target": target_text(r),
+            "target_attainment": attainment_text(r),
             "orders": f"{r.orders.current:,.0f}",
             "orders_change": pct(r.orders.change_pct),
             "average_order_value": money(r.avg_order_value.current),
@@ -207,8 +216,8 @@ class MonthlyBusinessReview:
             "orders_change": pct(r.orders.change_pct),
             "aov": money(r.avg_order_value.current),
             "aov_change": pct(r.avg_order_value.change_pct),
-            "target": money(r.revenue_target) if r.revenue_target else "n/a",
-            "attainment": f"{r.target_attainment_pct}%" if r.target_attainment_pct else "n/a",
+            "target": target_text(r),
+            "attainment": attainment_text(r),
             "headline": ins.headline,
             "recommendation": ins.recommendation,
         }
