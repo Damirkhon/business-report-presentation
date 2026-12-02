@@ -3,7 +3,10 @@
 Adapted from another project's setup. Project conventions live in `../CLAUDE.md`.
 
 - **settings.json** — permission allow/ask/deny lists (`.env`, `client_secret*.json`, `~/.ssh`
-  are unreadable; `git push` asks; force-push denied) + two hooks:
+  are unreadable; `git push` and `curl` ask; force-push denied) + three hooks:
+  - PreToolUse `hooks/guard-secrets.sh` — blocks any Bash command that mentions a `.env` file
+    (except `.env.example`) or `client_secret`, closing the `cat .env` / `curl -d @.env` gap the
+    Read deny rules leave open.
   - PreToolUse `hooks/guard-git-branch.sh` — blocks `git commit` on `main`/`master` and pushes
     to them (CLAUDE.md § Git workflow: one `feature/<id>-<slug>` branch per feature, PR into main).
   - PostToolUse `hooks/ruff-format.sh` — formats and lint-fixes edited `.py` files so

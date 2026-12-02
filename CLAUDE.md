@@ -68,6 +68,8 @@ No `src/`, no installable package.
 
 ```bash
 docker compose up -d db          # local Postgres (schema.sql applied on first start)
+# existing DB: apply each new migration once, in order
+docker compose exec -T db psql -U mbr -d mbr < migrations/NNN_name.sql
 uv run python main.py mbr 2026-10-01
 make format                      # ruff format + ruff --fix
 make check                       # format check + lint + mypy (must be clean)
@@ -88,6 +90,8 @@ make test                        # all tests (testcontainers Postgres needs Dock
 ## Working rules for Claude
 
 - Edit code with the Edit/Write tools, not shell heredocs or `sed`, so the format hook runs.
+  The hook runs `ruff check --fix`, which deletes unused imports: add an import in the same
+  edit as its first use, never in a separate edit before it.
 - Before saying a change is done: `make check` and the relevant tests, with the result stated.
 - Follow the phase loop in `docs/agent-plan.md` § 0; delegate test writing to `test-author`
   and pre-PR review to `code-reviewer` when the change is more than a few lines.
