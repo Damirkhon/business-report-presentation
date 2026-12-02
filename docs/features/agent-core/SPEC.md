@@ -65,8 +65,8 @@ Decisions made for this spec:
 
 **FR-4 Background jobs** (`agent/jobs.py`)
 - `JobRunner(notify, max_concurrent=1)`: `submit(run)` creates a task held in a set until done;
-  the task runs `pipeline.execute_run` via `to_thread` under a semaphore, then calls
-  `notify(text)`: success with deck URL; `NeedsReview` → "needs review"; other errors → short
+  the task runs `pipeline.execute_run` via `to_thread` under a semaphore, then awaits
+  `notify(text)` (async, so Slack's `chat_postMessage` fits later): success with deck URL; `NeedsReview` → "needs review"; other errors → short
   failure text. Exceptions never escape the task. `active` count and `wait()` for shutdown/tests.
   - **AC-4.1** Success, failure and needs-review each produce exactly one notification.
   - **AC-4.2** Two submits run one at a time; the event loop stays responsive meanwhile.
@@ -108,6 +108,8 @@ imports `pipeline`, `db`, `reports`, `slides.deck_url`; nothing below imports `a
   DB down → tool `{error}`; pipeline failure → failure notification + `failed` row;
   quitting mid-run → waits; Ctrl-C while waiting abandons, the worker thread can't be
   interrupted and the row is left to stale cleanup (known limitation, fixed by Phase 6 jobs).
+  The same applies to a run still *queued* for a job slot when abandoned: it was claimed
+  (`running`) but never executes.
 - **Testing** (`tests/agent/`, no Docker, no network): `ScriptedLLM` returning canned
   `AssistantTurn`s; `db`/`pipeline` functions monkeypatched at `agent.tools`; `FakeJobs`
   recording submits. `JobRunner` tested with a stubbed `pipeline.execute_run` (incl. a

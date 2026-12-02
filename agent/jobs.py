@@ -1,0 +1,79 @@
+"""Background report runs: the agent replies "started" and the deck link arrives later (D4).
+
+`execute_run` is slow and blocking (BigQuery, LLM, Slides), so it runs in a worker thread.
+The event loop stays free for other conversations meanwhile.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+
+import pipeline
+from agent.tools import short
+from insights import NeedsReview
+from reports import REPORTS
+from slides import deck_url
+
+log = logging.getLogger(__name__)
+
+Notify = Callable[[str], Awaitable[None]]
+
+
+def _label(run: pipeline.Run) -> str:
+    # Must never raise: it builds the only message the user gets about this run.
+    report_type = REPORTS.get(run.report_key)
+    title = report_type.title if report_type else run.report_key
+    return f"{title} for {run.month:%B %Y}"
+
+
+class JobRunner:
+    """Runs claimed reports in the background, at most `max_concurrent` at a time.
+
+    Every submitted run produces exactly one notification: ready, needs review, or failed.
+    """
+
+    def __init__(self, notify: Notify, max_concurrent: int = 1) -> None:
+        self._notify = notify
+        # One at a time by default: the local LLM is shared with the agent itself.
+        self._slots = asyncio.Semaphore(max_concurrent)
+        # Tasks are only weakly referenced by the event loop; without this set a running
+        # task can be garbage-collected mid-run.
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    @property
+    def active(self) -> int:
+        """Runs submitted and not yet finished (running or waiting for a slot)."""
+        return len(self._tasks)
+
+    def submit(self, run: pipeline.Run) -> None:
+        task = asyncio.create_task(self._run(run), name=f"report-run-{run.run_id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def wait(self) -> None:
+        """Wait for every submitted run to finish (used on exit and in tests)."""
+        while self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    async def _run(self, run: pipeline.Run) -> None:
+        # Cancellation (only at shutdown) is not caught: a queued run never starts (its row
+        # stays `running` until stale cleanup); a started run's thread can't be stopped, keeps
+        # going and records its outcome via execute_run, but sends no notification, and its
+        # slot is released early. Acceptable for a process that is exiting.
+        async with self._slots:
+            try:
+                deck_id = await asyncio.to_thread(pipeline.execute_run, run)
+            except NeedsReview:
+                text = (
+                    f"⚠️ {_label(run)} needs review: the generated insights failed validation "
+                    f"(run {run.run_id})."
+                )
+            except Exception as e:  # execute_run already recorded the failure in report_runs
+                log.warning("report run %s failed", run.run_id, exc_info=True)
+                text = f"❌ {_label(run)} failed: {short(f'{type(e).__name__}: {e}')} (run {run.run_id})"
+            else:
+                text = f"✅ {_label(run)} is ready: {deck_url(deck_id)}"
+        try:
+            await self._notify(text)
+        except Exception:  # a broken notifier must not kill the task or hide other runs
+            log.exception("could not deliver notification for run %s: %s", run.run_id, text)
