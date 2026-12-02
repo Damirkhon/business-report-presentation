@@ -86,8 +86,10 @@ Decisions made for this spec:
   - **AC-5.4** Trimming never leaves an orphan `tool` message at the start of history.
 
 **FR-6 Terminal REPL** (`agent/cli.py`, `uv run python -m agent.cli`)
-- `asyncio.run(main())`; input read via `await asyncio.to_thread(input, "you> ")`; job
-  notifications print while waiting for input; `confirm` asks `[y/N]` the same way.
+- `asyncio.run(main())`; stdin read by a **daemon thread** feeding an `asyncio.Queue`
+  (changed from `to_thread(input)`, whose worker thread would keep the process alive after
+  quit/Ctrl-C until Enter). Job notifications print above a waiting prompt and redraw it;
+  `confirm` asks `[y/N]` from the same queue. End of input is sticky: every later read is EOF.
 - Tool calls traced as `  → name(args)`; logging at WARNING to stderr.
 - `quit` / Ctrl-D exits; with jobs running it says so and waits (Ctrl-C abandons).
   - **AC-6.1** The prompt accepts input while a report is generating.
