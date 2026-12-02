@@ -14,8 +14,8 @@ reasoning behind it.
 | Phase | Branch | Status |
 |-------|--------|--------|
 | 0 Housekeeping + project tooling | `main` (initial commit), `feature/p1-pipeline-seams` (tooling commit) | ✅ done |
-| 1 Pipeline seams + DB test harness | `feature/p1-pipeline-seams` | ⏭ next |
-| 2 Agent core in the terminal | `feature/p2-agent-core` | — |
+| 1 Pipeline seams + DB test harness | `feature/p1-pipeline-seams` | ✅ done |
+| 2 Agent core in the terminal | `feature/p2-agent-core` | ⏭ next |
 | 3 Agent evals | `feature/p3-agent-evals` | — |
 | 4 Second report type (ops) | `feature/p4-ops-report` | — |
 | 5 Slack | `feature/p5-slack` | — |
@@ -158,6 +158,10 @@ See § 0.
 **Done when:** `make check` clean, `make test` green, `uv run python main.py mbr 2026-10-01`
 produces the same deck as before.
 
+*Delivered:* also `migrations/003` (drops the backfill default so migrations end at
+`schema.sql`, apply by hand to existing DBs), and two fixes found by the new tests — a zero
+target/attainment shown as "n/a", and `money`/`pct` rounding half-to-even.
+
 ### Phase 2 — Agent core in the terminal (`feature/p2-agent-core`, SPEC first)
 New package `agent/`:
 
@@ -272,6 +276,12 @@ entry points over the same core.
   whether `parse_month` rejects months before the data starts.
 - **Prompt injection.** The tool surface is four narrow, validated functions and
   regeneration needs a human click, so the worst case is an unwanted report request.
+- **Insights number check ignores signs.** `insights.numbers_in` reads "-6.3%" as `6.3`, so
+  "+6.3%" passes when the facts say "-6.3%" — a growth/decline flip can slip through. Not a
+  one-liner: "revenue fell 6.3%" is correct without a sign. Options: compare signed numbers
+  only where the text has an explicit sign, or check direction words against the fact's sign.
+  Own small task; `tests/unit/test_insights.py::test_numbers_in_ignores_sign` documents today's
+  behaviour.
 - **Guardrails are partly soft.** Hooks and permissions are enforced by the harness;
   `CLAUDE.md` is guidance. Rules that must never break get a hook, a test, or a
   `make check` step.
