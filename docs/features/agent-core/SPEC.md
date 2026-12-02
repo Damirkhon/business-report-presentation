@@ -21,7 +21,7 @@ Decisions made for this spec:
 
 **FR-1 LLM client** (`agent/llm.py`)
 - `LLM` Protocol: `async def chat(messages: list[dict], tools: list[dict]) -> AssistantTurn`.
-- `AssistantTurn` (frozen dataclass): `content: str`, `tool_calls: list[ToolCall]`, and
+- `AssistantTurn` (frozen dataclass): `content: str`, `tool_calls: tuple[ToolCall, ...]`, and
   `message: dict` (the assistant message to append to history, OpenAI format).
 - `ToolCall`: `id`, `name`, `arguments: dict | None`, `arguments_error: str | None` (raw JSON
   string failed to parse → error, never an exception).
@@ -131,8 +131,9 @@ Slack (Phase 5), evals (Phase 3), MCP, persistent conversations, streaming outpu
 running report, a second report type, multi-user concurrency beyond the job semaphore.
 
 ## Open questions
-- Does Ollama's `/v1` accept a parameter to disable qwen3.5 thinking (e.g. `reasoning_effort`)?
-  Resolved in task 1; if not, latency is accepted and reasoning output ignored.
+- ~~Does Ollama's `/v1` accept a parameter to disable qwen3.5 thinking?~~ **Resolved (task 1):**
+  `reasoning_effort="none"` — 1.2–2.0 s per turn vs 10.4 s, no reasoning output, same tool
+  call. `extra_body={"think": False}` has no effect on `/v1` (4.3 s, still reasons).
 - How reliably does `qwen3.5:4b` emit tool calls via `/v1`? Observed in task 5, measured in Phase 3.
 
 ## Definition of Done
