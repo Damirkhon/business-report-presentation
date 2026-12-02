@@ -13,3 +13,6 @@ __pycache__/
 
 # generated output
 *.pptx
+# claude code: personal settings
+.claude/settings.local.json
+.DS_Store
