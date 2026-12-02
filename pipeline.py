@@ -44,40 +44,52 @@ def claim_run(report_key: str, month: date) -> Run:
     return Run(run_id=run_id, report_key=report_key, month=month, template_id=template_id)
 
 
+def _set_step(run: Run, step: str) -> None:
+    # A short connection per write: nothing sits idle through a minute of BigQuery/LLM/Slides
+    # work, and one failed connection doesn't prevent recording the outcome.
+    with db.connect() as conn:
+        db.set_step(conn, run.run_id, step)
+
+
+def _finish(run: Run, status: str, deck_id: str | None = None, error: str | None = None) -> None:
+    with db.connect() as conn:
+        db.finish(conn, run.run_id, status, deck_id=deck_id, error=error)
+
+
 def execute_run(run: Run) -> str:
     """Build the report, write insights, create the deck. Returns the deck ID.
 
-    Records `succeeded`, `failed` or `needs_review` and re-raises on failure.
+    Records `succeeded`, `failed` or `needs_review` and re-raises on failure. Every way out,
+    including Ctrl-C, ends the run, so a dead run never blocks a rerun of its month.
     """
     report_type = get_report(run.report_key)
-    with db.connect() as conn:
-        try:
-            db.set_step(conn, run.run_id, "build")
-            report = report_type.build(run.month)
+    try:
+        _set_step(run, "build")
+        report = report_type.build(run.month)
 
-            db.set_step(conn, run.run_id, "insights")
-            insights = generate_insights(
-                report_type.facts_for_llm(report),
-                report_type.title,
-                report_type.llm_guidance,
-                run.month.year,
-            )
+        _set_step(run, "insights")
+        insights = generate_insights(
+            report_type.facts_for_llm(report),
+            report_type.title,
+            report_type.llm_guidance,
+            run.month.year,
+        )
 
-            db.set_step(conn, run.run_id, "slides")
-            deck_id = create_deck(
-                run.template_id,
-                run.report_key,
-                report_type.title,
-                run.month,
-                report_type.placeholder_values(report, insights),
-            )
-        except NeedsReview as e:
-            db.finish(conn, run.run_id, "needs_review", error=str(e))
-            raise
-        except Exception as e:
-            db.finish(conn, run.run_id, "failed", error=repr(e)[:1000])
-            raise
-        db.finish(conn, run.run_id, "succeeded", deck_id=deck_id)
+        _set_step(run, "slides")
+        deck_id = create_deck(
+            run.template_id,
+            run.report_key,
+            report_type.title,
+            run.month,
+            report_type.placeholder_values(report, insights),
+        )
+    except NeedsReview as e:
+        _finish(run, "needs_review", error=str(e))
+        raise
+    except BaseException as e:  # BaseException: KeyboardInterrupt and task cancellation too
+        _finish(run, "failed", error=repr(e)[:1000])
+        raise
+    _finish(run, "succeeded", deck_id=deck_id)
     return deck_id
 
 

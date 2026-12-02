@@ -183,6 +183,49 @@ def test_new_claim_allowed_after_failure(
     assert [r[2] for r in runs(conn)] == ["failed", "succeeded"]
 
 
+def test_interrupt_marks_failed_and_frees_the_month(
+    stubs: Calls, conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C mid-run must not leave a `running` row blocking reruns for 30 minutes."""
+
+    def interrupted(month: date) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(REPORTS["mbr"], "build", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.run_report("mbr", OCT)
+
+    [(_, _, status, step, _, error, finished_at)] = runs(conn)
+    assert (status, step, error) == ("failed", "build", "KeyboardInterrupt()")
+    assert finished_at is not None
+    assert pipeline.run_report("mbr", OCT) == "deck-xyz"
+
+
+def test_connection_failure_after_claim_marks_failed(
+    stubs: Calls, conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the first connection of a run fails, a later one still records the failure."""
+    run = pipeline.claim_run("mbr", OCT)
+    real_connect = pipeline.db.connect
+    attempts = 0
+
+    def flaky_connect() -> psycopg.Connection:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise psycopg.OperationalError("connection lost")
+        return real_connect()
+
+    monkeypatch.setattr(pipeline.db, "connect", flaky_connect)
+    with pytest.raises(psycopg.OperationalError):
+        pipeline.execute_run(run)
+
+    [(_, _, status, _, _, error, _)] = runs(conn)
+    assert status == "failed"
+    assert "connection lost" in error
+
+
 def test_unknown_report_type_creates_no_row(stubs: Calls, conn: psycopg.Connection) -> None:
     with pytest.raises(ValueError, match="Unknown report type 'nope'"):
         pipeline.run_report("nope", OCT)
