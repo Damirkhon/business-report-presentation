@@ -1,0 +1,106 @@
+# CLAUDE.md — business-report-presentation
+
+Learning project: monthly business-report decks (Google Slides) built from the public
+`thelook_ecommerce` BigQuery dataset, with LLM-written insights, and an agent ("slider-agent")
+you can ask for reports in plain language — terminal first, then Slack.
+
+Roadmap and design decisions: `docs/agent-plan.md` (phases 0–6, decisions D1–D8).
+Per-feature specs: `docs/features/<slug>/SPEC.md`.
+
+## Architecture in one picture
+
+```
+transport (main.py CLI · agent/cli.py REPL · slack_app.py)      ← async where it waits on I/O
+  → agent/ (loop, llm client, tools, jobs)                       ← async; model picks tools
+    → pipeline.py  claim_run / execute_run / run_report          ← sync, deterministic
+      → reports/<type>.py  build · facts_for_llm · placeholder_values
+        → bq.py · sheets.py · insights.py · slides.py · db.py
+```
+
+Each layer only calls the one below it. The pipeline never imports `agent/`; report types
+never import `pipeline`, `db` or `agent/`.
+
+## Layout
+
+| Path | Role |
+|---|---|
+| `main.py` | Batch CLI: `python main.py <report_type> <YYYY-MM-01>` |
+| `pipeline.py` | The only entry point into report generation; records runs in `report_runs` |
+| `reports/` | `base.py` (`ReportType` Protocol), `__init__.py` (registry `REPORTS`), one module per type |
+| `insights.py` | Generic LLM insights: facts dict → `Insights`, number check + retry, `NeedsReview` |
+| `slides.py` | Copy template, tag with `appProperties`, fill `{{placeholders}}`, check leftovers |
+| `bq.py` | `run_query` with dry-run cost guard (`MAX_BYTES`) |
+| `sheets.py` | Revenue targets from Google Sheets |
+| `db.py` | psycopg 3, autocommit; run tracking |
+| `formatting.py` | `money` / `pct` / `share` — the only number formatting |
+| `schema.sql` + `migrations/NNN_*.sql` | Fresh DB = `schema.sql`; existing DB = migrations. Keep them equivalent |
+| `agent/` | (Phase 2) agent loop, tools, job runner |
+| `tests/`, `evals/` | pytest suite; model-behaviour evals (not part of pytest) |
+
+Flat modules at the repo root, imported bare (`import db`, `from reports import REPORTS`).
+No `src/`, no installable package.
+
+## Conventions
+
+- **Adding a report type** = one module in `reports/` + one entry in the registry + a Slides
+  template + `<KEY>_TEMPLATE_ID` env var. If `pipeline.py`, `main.py` or `agent/` need
+  changes for it, the abstraction leaked — fix that instead.
+- **Numbers**: computed in code as `Decimal`, formatted only via `formatting.py`. The LLM
+  only sees pre-formatted facts and may only repeat them (`insights.check_numbers`).
+- **SQL**: BigQuery queries use `@params` and go through `bq.run_query` (cost guard);
+  Postgres uses `%s` params. Never format user/LLM input into SQL.
+- **Async**: anything in `agent/` or `slack_app.py` that waits on I/O is `async`. Blocking
+  calls (pipeline, psycopg, BigQuery, Google APIs via `requests`) are only called via
+  `await asyncio.to_thread(...)` — never directly inside `async def`. Keep a reference to
+  every background task.
+- **Agent tools**: narrow and validated in code (enums from `REPORTS`, months parsed and
+  checked). Tool errors return `{"error": ...}` to the model, never raise. Side effects that
+  replace existing work need human confirmation enforced by the harness, not the prompt.
+- **Run statuses**: `running → succeeded | failed | needs_review`; at most one `running` row
+  per `(report_type, month)`, enforced by a partial unique index.
+- **Logging**: `logging.getLogger(__name__)` in modules; `print` only for CLI output and
+  `__main__` debug blocks.
+- **Config & secrets**: env vars only (`DATABASE_URL`, `SHEET_ID`, `<KEY>_TEMPLATE_ID`,
+  `OLLAMA_URL`, later `SLACK_*`). `.env` and `client_secret*.json` are git- and
+  docker-ignored; never read, print or commit them.
+
+## Commands
+
+```bash
+docker compose up -d db          # local Postgres (schema.sql applied on first start)
+# existing DB: apply each new migration once, in order
+docker compose exec -T db psql -U mbr -d mbr < migrations/NNN_name.sql
+uv run python main.py mbr 2026-10-01
+make format                      # ruff format + ruff --fix
+make check                       # format check + lint + mypy (must be clean)
+make test-unit                   # tests without Docker/network
+make test                        # all tests (testcontainers Postgres needs Docker)
+```
+
+## Testing
+
+- Never call real BigQuery, Google APIs or Ollama from tests. `tests/conftest.py` installs a
+  fake `bq` module; stub LLM/Slides/Sheets with `monkeypatch` at the module seam
+  (`insights.call_llm`, `pipeline.create_deck`, `report_type.build`, …).
+- `tests/unit/` — pure logic, no I/O. `tests/integration/` — real Postgres via
+  testcontainers, marked `@pytest.mark.docker`. `tests/agent/` — agent loop with a scripted
+  fake LLM.
+- How well the model picks tools is measured by `evals/`, not asserted in pytest.
+
+## Working rules for Claude
+
+- Edit code with the Edit/Write tools, not shell heredocs or `sed`, so the format hook runs.
+  The hook runs `ruff check --fix`, which deletes unused imports: add an import in the same
+  edit as its first use, never in a separate edit before it.
+- Before saying a change is done: `make check` and the relevant tests, with the result stated.
+- Follow the phase loop in `docs/agent-plan.md` § 0; delegate test writing to `test-author`
+  and pre-PR review to `code-reviewer` when the change is more than a few lines.
+- If a rule here conflicts with a request, say so instead of silently picking one.
+
+## Git workflow
+
+- `main` stays releasable. One branch per feature: `feature/<id>-<slug>`, where `<id>` is the
+  plan phase or feature id (e.g. `feature/p1-pipeline-seams`). Use `/new-feature`.
+- A hook blocks commits on `main` and pushes to `main`; merge via PR on GitHub.
+- Commit subjects: imperative, feature-scoped. Commit `uv.lock` with dependency changes.
+- Before a PR: `/pr-check`; for a deeper pass, the `code-reviewer` agent.

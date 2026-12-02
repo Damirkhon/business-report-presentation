@@ -4,24 +4,39 @@ Goal: turn the deterministic report pipeline into something you can talk to
 ("@slider-agent create a report for September") without making the pipeline
 itself agentic. **Agent at the edge, deterministic pipeline inside.**
 
+Conventions, layering and test rules live in `CLAUDE.md`; this file is the roadmap and the
+reasoning behind it.
+
 ---
 
-## 0. Where the code is today
+## 0. Status
 
-Step A (report-type registry) is done and works end to end. Before building on
-it, these gaps need closing:
+| Phase | Branch | Status |
+|-------|--------|--------|
+| 0 Housekeeping + project tooling | `main` (initial commit), `feature/p1-pipeline-seams` (tooling commit) | ✅ done |
+| 1 Pipeline seams + DB test harness | `feature/p1-pipeline-seams` | ✅ done |
+| 2 Agent core in the terminal | `feature/p2-agent-core` | ⏭ next |
+| 3 Agent evals | `feature/p3-agent-evals` | — |
+| 4 Second report type (ops) | `feature/p4-ops-report` | — |
+| 5 Slack | `feature/p5-slack` | — |
+| 6 Optional extensions | one branch each | — |
 
-| # | Issue | Where | Why it matters |
-|---|-------|-------|----------------|
-| 1 | `client_secret.json` is **not** in `.gitignore` and nothing is committed yet | `.gitignore` | First `git add .` would commit an OAuth secret |
-| 2 | `schema.sql` has no `report_type` column and still has the old index | `schema.sql` | A fresh `docker compose up` gives a DB that `db.start_run` can't write to |
-| 3 | `Dockerfile` does `COPY *.py .` — the `reports/` package is not copied | `Dockerfile` | Container crashes on `from reports import ...` |
-| 4 | `docker-compose.yml` still passes `TEMPLATE_ID`, not `MBR_TEMPLATE_ID` | `docker-compose.yml` | Containerised run fails at the template check |
-| 5 | Two dependency lists that disagree; `mypy`/`ruff` are runtime deps; unused `src/` scaffold | `pyproject.toml`, `requirements.txt`, `src/` | Confusing; the image installs a different set than your venv |
-| 6 | `run_report` is one blocking call: claim → build → insights → slides | `pipeline.py` | The agent can't say "started" and report back later, and can't tell "already running" apart from a crash mid-run |
-| 7 | Regenerating a month silently trashes the previous deck | `slides.trash_existing` | Fine for a CLI you run yourself; not fine for a chat bot anyone in a channel can poke |
-| 8 | `print()` for progress | `bq.py`, `slides.py`, `insights.py` | In a long-running bot you want log levels and run IDs, not stdout |
-| 9 | `agent.py` exists but is empty | — | Step B not started |
+Phase 0 delivered: secrets ignored in git and Docker; `schema.sql` matches the
+`report_type` migration; one dependency source (`pyproject.toml` + `uv.lock`, dev group);
+uv-based Dockerfile including `reports/`; logging instead of `print`; ruff/mypy clean.
+Then the project tooling: `CLAUDE.md`, `.claude/` (git-branch guard and format hooks,
+`code-reviewer` and `test-author` agents, `/plan-feature`, `/new-feature`, `/pr-check`),
+`Makefile`, pytest + pytest-asyncio + testcontainers, `docs/features/SPEC.template.md`.
+
+### Every phase follows the same loop
+
+1. `/new-feature p<N> <slug>` — branch off the latest `main`.
+2. Phases 2 and 5 (the big ones): `/plan-feature` first → `docs/features/<slug>/SPEC.md`.
+   Smaller phases use the "Done when" below as their spec.
+3. Implement in small commits. **Tests ship in the same phase** (D9), written with or by
+   the `test-author` agent.
+4. `/pr-check` (make check + tests + DoD) → `code-reviewer` agent for a second read.
+5. Push the branch, open a PR on GitHub, merge, delete the branch.
 
 ---
 
@@ -68,28 +83,27 @@ at the end as a second "transport" over the same `agent/tools.py`.
   only ever called through `await asyncio.to_thread(...)`, never directly from an
   `async def`. Rule of thumb: *every blocking call in an async function is a bug
   that freezes every other conversation.*
-- Simpler alternative you could choose instead: keep the agent sync and have the
-  Slack handler do `await asyncio.to_thread(run_agent, ...)`. It works, but you
-  learn less, and you'd hold a thread for the whole conversation.
+- Simpler alternative: keep the agent sync and have the Slack handler do
+  `await asyncio.to_thread(run_agent, ...)`. It works, but you learn less, and you'd
+  hold a thread for the whole conversation.
 
 **D3. Split `run_report` into `claim_run` + `execute_run`.**
 `claim_run` validates config and inserts the `running` row (unique index ⇒
-"already running" comes back in milliseconds). `execute_run(run_id, ...)` does
-the slow work and records the outcome. `run_report` stays as
-`execute_run(claim_run(...))` so the CLI is unchanged.
+"already running" comes back in milliseconds). `execute_run(run)` does the slow work
+and records the outcome. `run_report` stays as `execute_run(claim_run(...))` so the
+CLI is unchanged.
 
 **D4. `generate_report` is fire-and-forget from the model's point of view.**
 It returns `{"status": "started", "run_id": 42}` immediately; a background task
 runs the pipeline and calls `ctx.notify(...)` when done. The model never waits a
-minute inside a tool call, and the Slack reply arrives as a new message in the
-thread.
+minute inside a tool call, and the Slack reply arrives as a new message in the thread.
 
 **D5. Human confirmation is enforced in code, not in the prompt.**
 If a succeeded deck already exists, `generate_report` returns
-`{"status": "exists", "deck_url": ...}`. Regenerating requires
-`regenerate=True`, and the *harness* (not the model) asks the human: `input("y/n")`
-in the REPL, a Yes/No button in Slack. A 4B model told "ask before
-regenerating" will sometimes not ask; code always does.
+`{"status": "exists", "deck_url": ...}`. Regenerating requires `regenerate=True`, and
+the *harness* (not the model) asks the human: `input("y/n")` in the REPL, a Yes/No
+button in Slack. A 4B model told "ask before regenerating" will sometimes not ask;
+code always does.
 
 **D6. The model chooses, the code validates.** `report_type` is an enum built
 from `REPORTS`; `month` is parsed in code (YYYY-MM, complete month, not before
@@ -102,53 +116,62 @@ trimmed to the last ~20 messages; at most N concurrent pipeline jobs
 
 **D8. A thin LLM interface so the loop is testable.** `class LLM(Protocol):
 async def chat(messages, tools) -> dict`. `OllamaClient` implements it; tests use
-a `ScriptedLLM` that returns canned replies. Swapping to a bigger model (or a
-hosted one) later is one class.
+a `ScriptedLLM` that returns canned replies. Swapping to a bigger model later is one class.
+
+**D9. Tests ship with the code, evals are separate.** Each phase's DoD includes its
+tests (unit / integration / agent, per `CLAUDE.md` § Testing). Model *behaviour* — does
+qwen pick the right tool? — is not a pass/fail unit test; it's measured by evals
+(Phase 3) and tracked as pass rates.
 
 ---
 
 ## 3. Phases
 
-Each phase ends with something you can run. Rough sizes assume the pace of step A.
+### Phase 0 — Housekeeping + tooling ✅
+See § 0.
 
-### Phase 0 — Housekeeping (≈1 h)
-1. `.gitignore`: add `client_secret.json`, `.env`, `*.pyc`. Then make a first commit.
-2. `schema.sql`: add `report_type TEXT NOT NULL`, replace the index with
-   `one_running_run_per_type_month`. Rename it `migrations/001_init.sql`-style
-   or keep both, but a fresh DB must match a migrated one.
-3. `Dockerfile`: `COPY *.py reports/ ./` (or `COPY . .` with a `.dockerignore`).
-4. `docker-compose.yml`: `MBR_TEMPLATE_ID`.
-5. Pick one dependency source: `pyproject.toml` + `uv.lock`, with `mypy`,
-   `ruff`, `pytest` under `[dependency-groups] dev`. Dockerfile installs via
-   `uv sync --frozen --no-dev`. Delete `requirements.txt` and `src/`.
-6. Swap `print` for `logging` (one `logging.basicConfig` in each entry point).
+### Phase 1 — Pipeline seams + DB test harness (`feature/p1-pipeline-seams`)
+1. `migrations/001_init.sql` — the original schema (before `report_type`), so the
+   migration chain `001 → 002` is complete and testable.
+2. `pipeline.py`:
+   - `Run` frozen dataclass: `run_id, report_key, month, template_id`
+   - `claim_run(report_key, month) -> Run` — config checks (unknown type, missing template
+     env var) raise **before** any row exists; then `db.start_run`.
+   - `execute_run(run) -> str` — build → insights → slides; records
+     `succeeded` / `failed` / `needs_review`; returns the deck ID.
+   - `run_report` = `execute_run(claim_run(...))`.
+3. `db.py`:
+   - `latest_succeeded(conn, report_type, month)` — for the "exists" check (D5).
+   - `recent_runs(conn, limit)` — for `list_recent_reports`.
+4. `slides.deck_url(deck_id)`; `main.py` uses it.
+5. Tests:
+   - `tests/integration/conftest.py`: session-scoped `PostgresContainer`, `schema.sql`
+     applied, table truncated per test, `DATABASE_URL` set via `monkeypatch`.
+   - `db`: unique index blocks a second `running` claim; other type same month allowed;
+     stale-run cleanup; `finish`, `latest_run`, `latest_succeeded`, `recent_runs`.
+   - `pipeline`: status transitions with stubbed build / insights / deck; config errors
+     create no row; `run_report` still returns the deck ID.
+   - Migrations `001 + 002` produce the same columns and indexes as `schema.sql`.
+   - Unit tests for the pure parts of `reports/mbr.py`, `formatting.py`,
+     `insights.check_numbers` (cheap to add now; the reviewer will ask for them anyway).
 
-**Done when:** `docker compose down -v && docker compose up -d db` then
-`python main.py mbr 2026-10-01` works, and so does the `app` container.
+**Done when:** `make check` clean, `make test` green, `uv run python main.py mbr 2026-10-01`
+produces the same deck as before.
 
-### Phase 1 — Pipeline seams for an agent (≈1–2 h)
-1. `pipeline.py`:
-   - `claim_run(report_key, month) -> Run` (dataclass: `run_id, report_key, month, template_id`)
-   - `execute_run(run: Run) -> str` (deck ID; records `succeeded`/`failed`/`needs_review`)
-   - `run_report` = `execute_run(claim_run(...))`
-2. `db.py`:
-   - `latest_succeeded(conn, report_type, month)` — for the "exists" check
-   - `recent_runs(conn, limit)` — for `list_recent_reports`
-3. `slides.py`: `deck_url(deck_id)` lives here, used by CLI and agent.
+*Delivered:* also `migrations/003` (drops the backfill default so migrations end at
+`schema.sql`, apply by hand to existing DBs), and two fixes found by the new tests — a zero
+target/attainment shown as "n/a", and `money`/`pct` rounding half-to-even.
 
-**Done when:** CLI behaves as before; you can call `claim_run` twice in two
-shells and the second gets "already running".
-
-### Phase 2 — Agent core in the terminal (≈3–4 h, the main learning step)
+### Phase 2 — Agent core in the terminal (`feature/p2-agent-core`, SPEC first)
 New package `agent/`:
 
 | File | Contents |
 |------|----------|
 | `agent/llm.py` | `LLM` protocol, `OllamaClient` (httpx async, `tools=`, `think=False`, temp 0, timeout) |
 | `agent/tools.py` | Tool JSON schemas built from `REPORTS`; `parse_month`; the four tool functions (async, blocking parts in `to_thread`); `execute_tool(name, args, ctx)` with the error-to-dict wrapper |
-| `agent/jobs.py` | `JobRunner`: `submit(run, notify)` creates a task, keeps a reference in a `set` (otherwise it can be garbage-collected mid-run), semaphore for concurrency, catches and reports exceptions |
-| `agent/loop.py` | `AgentContext` (notify callback, confirm callback, job runner); `system_prompt()`; `async run_agent(messages, ctx, llm) -> str` with step limit and tool-call dispatch |
-| `agent/cli.py` | REPL: `asyncio.run(main())`, reads input without blocking the loop (`await asyncio.to_thread(input, "you> ")`) so job notifications can print while you're typing |
+| `agent/jobs.py` | `JobRunner`: `submit(run, notify)` creates a task, keeps a reference in a `set`, semaphore for concurrency, catches and reports exceptions |
+| `agent/loop.py` | `AgentContext` (notify, confirm, job runner); `system_prompt()`; `async run_agent(messages, ctx, llm) -> str` with step limit and tool-call dispatch |
+| `agent/cli.py` | REPL: `asyncio.run(main())`, input via `await asyncio.to_thread(input, "you> ")` so job notifications print while you type |
 
 Tool contracts:
 
@@ -163,117 +186,102 @@ generate_report(report_type, month,
                                              | {error: "... already running"}
 ```
 
-Try the five prompts from the chat transcript (list types, generate September,
-status, December → validation, "make me a report" → clarification), plus:
-- "redo September" → should hit `exists`, then the confirm prompt.
-- Two generate requests for the same month back-to-back → "already running".
+Tests (`tests/agent/`, `tests/unit/`): `parse_month`; `execute_tool` error mapping;
+`run_agent` with `ScriptedLLM` (tool → result → answer, step limit, several calls in one
+message); `JobRunner` notify on success/failure; regeneration goes through `confirm`.
 
-**Done when:** a September deck is generated from a natural-language request,
-the link arrives as a notification after the agent already replied "started",
-and the REPL stays responsive during the run.
+Manual check: the five prompts from the original chat (list types, generate September,
+status, December → validation, "make me a report" → clarification), plus "redo September"
+→ `exists` → confirm prompt, and two generate requests back-to-back → "already running".
 
-### Phase 3 — Tests and evals (≈2–3 h)
-Two different things, both worth having:
+**Done when:** a September deck is generated from a natural-language request, the link
+arrives as a notification after the agent already replied "started", the REPL stays
+responsive during the run, and tests are green.
 
-1. **Unit tests (`pytest`, `pytest-asyncio`)** — deterministic:
-   - `parse_month`: formats, future month, current incomplete month.
-   - `execute_tool`: unknown tool, bad args, tool raising → `{"error": ...}`.
-   - `run_agent` with `ScriptedLLM`: tool call → result fed back → final text;
-     step limit reached; parallel tool calls in one message.
-   - `JobRunner`: success calls notify with link; failure calls notify with error.
-   - DB tests against the compose Postgres: unique index blocks a second running row.
-2. **Agent evals (`evals/cases.yaml` + `evals/run.py`)** — against the real model:
-   each case = user text → expected first tool + args, or "expects a clarifying
-   question". Run each case N=5 times and print a pass rate per case. This is
-   how you find out whether `qwen3.5:4b` is good enough, and whether a prompt
-   change helped or hurt. Generation tools are stubbed in evals so they don't
-   create decks.
+### Phase 3 — Agent evals (`feature/p3-agent-evals`)
+`evals/cases.yaml` + `evals/run.py`, run against the real model with generation tools
+stubbed (no decks created). Each case: user text → expected first tool + args, or
+"expects a clarifying question". Run each case N=5 times, print pass rate per case and
+overall. Baseline `qwen3.5:4b`; then try one prompt change and one bigger model, and write
+down what moved the numbers.
 
-**Done when:** `pytest` is green, and you have a baseline eval table for the
-current model and prompt.
+**Done when:** `uv run python evals/run.py` prints a table, and the baseline is recorded
+in `evals/README.md`.
 
-### Phase 4 — Second report type (≈2–3 h)
-Add `reports/ops.py` (orders, inventory_items, distribution_centers: shipping and
-delivery times, return rate) with its own template and `OPS_TEMPLATE_ID`. No
-changes to `pipeline.py`, `main.py` or `agent/` should be needed — if any are,
-the abstraction leaked. Add eval cases like "how are deliveries doing in
-October?" → `ops`, and "how did October go?" → `mbr`.
+### Phase 4 — Second report type (`feature/p4-ops-report`)
+`reports/ops.py` (orders, inventory_items, distribution_centers: shipping and delivery
+times, return rate) with its own template and `OPS_TEMPLATE_ID`. No changes to
+`pipeline.py`, `main.py` or `agent/` — if any are needed, the abstraction leaked. Unit tests
+for its calculations and placeholders; eval cases like "how are deliveries doing in
+October?" → `ops`, "how did October go?" → `mbr`.
 
-### Phase 5 — Slack (≈3–4 h)
-1. Free Slack workspace; create an app with Socket Mode, scopes
-   `app_mentions:read`, `chat:write`, `channels:history` (for thread context).
-   Tokens `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` in `.env` (git-ignored).
-2. `slack_app.py`: `slack_bolt.async_app.AsyncApp` +
-   `AsyncSocketModeHandler` (needs `slack-bolt`, `aiohttp`).
-3. `@app.event("app_mention")`:
-   - Bolt acks the event for you; your job is to never block the loop.
-   - Strip the `<@BOT_ID>` mention, key the conversation by `thread_ts or ts`.
-   - Ignore retries (`event_id` already seen) and messages from bots.
-   - Post "👀 on it" immediately, run `run_agent`, post the answer in the thread.
-   - `notify` for `JobRunner` = `client.chat_postMessage(channel, thread_ts, text)`.
-4. Confirmation (D5): `generate_report(..., regenerate=True)` posts a message
-   with Yes/No buttons; `@app.action("confirm_regenerate")` resolves a pending
-   `asyncio.Future` the tool is awaiting (with a timeout → `declined`).
-5. Guard rails: allow-list of channel IDs; per-user rate limit (e.g. 5 requests
-   / 10 min); conversation store is an in-memory `dict[thread_ts, list]` with
-   TTL — documented as lost on restart.
+### Phase 5 — Slack (`feature/p5-slack`, SPEC first)
+1. Free Slack workspace; app with Socket Mode, scopes `app_mentions:read`, `chat:write`,
+   `channels:history`. `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` in `.env`.
+2. `slack_app.py`: `AsyncApp` + `AsyncSocketModeHandler` (`slack-bolt`, `aiohttp`).
+3. `@app.event("app_mention")`: Bolt acks for you — never block the loop; strip the mention;
+   conversation key = `thread_ts or ts`; ignore retries (`event_id` seen) and bot messages;
+   post "👀 on it", run `run_agent`, reply in thread; `notify` = `chat_postMessage` in thread.
+4. Confirmation (D5): Yes/No buttons; `@app.action(...)` resolves a pending
+   `asyncio.Future` the tool awaits (timeout → `declined`).
+5. Guard rails: channel allow-list; per-user rate limit; in-memory conversation store with
+   TTL (lost on restart — documented).
+6. Tests: handler logic with a fake Slack client (dedup, mention stripping, thread keys,
+   button → future resolution).
 
-**Done when:** "@slider-agent create a business review for September" in a
-channel produces an immediate acknowledgement and, a minute later, the deck
-link in the same thread; two users asking at once both get correct answers.
+**Done when:** a mention in a channel gets an immediate acknowledgement and, a minute
+later, the deck link in the same thread; two users asking at once both get correct answers.
 
-### Phase 6 — Optional extensions (pick by interest)
-- **MCP server**: `mcp_server.py` exposing the same `agent/tools.py` functions via
-  the official Python SDK (`FastMCP`), connect it to Claude Desktop. Write down
-  when you'd choose this over direct tool calling.
+### Phase 6 — Optional extensions
+- **MCP server** over the same `agent/tools.py` (`FastMCP`), connected to Claude Desktop.
 - **Persistent conversations**: `agent_messages` table keyed by thread.
-- **Production shape**: bot on Cloud Run (always-on, min instances 1); pipeline
-  as a Cloud Run Job triggered via Pub/Sub; the job posts back to Slack using
-  `channel`/`thread_ts` stored on the `report_runs` row. The bot never runs
-  BigQuery itself, so a crashed job can't take the bot down.
-- **Observability**: structured logs with `run_id` and `thread_ts`; a
-  per-conversation trace of tool calls (useful for debugging the 4B model).
+- **Production shape**: bot on Cloud Run; pipeline as a Cloud Run Job via Pub/Sub; the job
+  posts back to Slack using `channel`/`thread_ts` stored on the run row.
+- **Observability**: structured logs with `run_id` and `thread_ts`; per-conversation
+  tool-call traces.
+- **CI**: GitHub Actions running `make check` and `make test` on every PR.
 
 ---
 
 ## 4. Final layout
 
 ```
-agent/
-  __init__.py
-  llm.py        # LLM protocol + OllamaClient
-  tools.py      # schemas, validation, tool functions, execute_tool
-  jobs.py       # JobRunner: background pipeline runs + notify
-  loop.py       # AgentContext, system_prompt, run_agent
-  cli.py        # terminal REPL
-slack_app.py    # Slack transport
-pipeline.py     # claim_run / execute_run / run_report
-reports/        # registry + report types (mbr, ops, …)
-evals/          # cases.yaml, run.py
-tests/
-migrations/
-docs/agent-plan.md
+agent/          llm.py · tools.py · jobs.py · loop.py · cli.py
+slack_app.py    Slack transport
+pipeline.py     claim_run / execute_run / run_report
+reports/        registry + report types (mbr, ops, …)
+evals/          cases.yaml · run.py · README.md
+tests/          unit/ · integration/ · agent/
+migrations/     001_init.sql · 002_report_type.sql · …
+docs/           agent-plan.md · features/<slug>/SPEC.md
+.claude/        agents · commands · hooks · settings.json
+CLAUDE.md · Makefile
 ```
 
-`main.py` (batch CLI), `python -m agent.cli` (chat), `python slack_app.py` (bot)
-are three entry points over the same core.
+`main.py` (batch CLI), `python -m agent.cli` (chat), `python slack_app.py` (bot) are three
+entry points over the same core.
 
 ---
 
 ## 5. Risks and open questions
 
-- **Small-model tool use.** `qwen3.5:4b` may pick wrong args, skip
-  clarifications, or answer without calling tools. Phase 3 evals measure this;
-  mitigations in order: tighter tool descriptions, fewer tools, few-shot
-  examples in the system prompt, a bigger local model.
-- **Ollama contention.** The agent and the insights step share one local model;
-  a running report makes the chat slower. The semaphore keeps it to one report
-  at a time.
-- **Restart mid-run.** In-process jobs die with the bot; the stale-run cleanup in
-  `db.start_run` marks them failed after 30 min, but nobody is notified. Fine
-  locally; Phase 6's job-based design fixes it.
-- **Dataset dates.** `thelook_ecommerce` is synthetic and keeps moving; decide
-  whether `parse_month` should also reject months before the data starts.
-- **Prompt injection.** User text and tool results go to the model, but the
-  tool surface is four narrow, validated functions and regeneration needs a
-  human click, so the worst case is an unwanted report request.
+- **Small-model tool use.** `qwen3.5:4b` may pick wrong args, skip clarifications, or
+  answer without calling tools. Phase 3 measures it; mitigations in order: tighter tool
+  descriptions, fewer tools, few-shot examples, a bigger local model.
+- **Ollama contention.** The agent and the insights step share one local model; the
+  semaphore keeps it to one report at a time.
+- **Restart mid-run.** In-process jobs die with the bot; stale-run cleanup marks them
+  failed after 30 min, but nobody is notified. Phase 6's job-based design fixes it.
+- **Dataset dates.** `thelook_ecommerce` is synthetic and keeps moving; decide in Phase 2
+  whether `parse_month` rejects months before the data starts.
+- **Prompt injection.** The tool surface is four narrow, validated functions and
+  regeneration needs a human click, so the worst case is an unwanted report request.
+- **Insights number check ignores signs.** `insights.numbers_in` reads "-6.3%" as `6.3`, so
+  "+6.3%" passes when the facts say "-6.3%" — a growth/decline flip can slip through. Not a
+  one-liner: "revenue fell 6.3%" is correct without a sign. Options: compare signed numbers
+  only where the text has an explicit sign, or check direction words against the fact's sign.
+  Own small task; `tests/unit/test_insights.py::test_numbers_in_ignores_sign` documents today's
+  behaviour.
+- **Guardrails are partly soft.** Hooks and permissions are enforced by the harness;
+  `CLAUDE.md` is guidance. Rules that must never break get a hook, a test, or a
+  `make check` step.

@@ -75,3 +75,33 @@ def latest_run(conn: psycopg.Connection, report_type: str, month: date) -> dict 
             """,
             (report_type, month),
         ).fetchone()
+
+
+def latest_succeeded(conn: psycopg.Connection, report_type: str, month: date) -> dict | None:
+    """The most recent successful run for this report and month, if any."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        return cur.execute(
+            """
+            SELECT id, deck_id, finished_at
+            FROM report_runs
+            WHERE report_type = %s AND month = %s AND status = 'succeeded'
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (report_type, month),
+        ).fetchone()
+
+
+def recent_runs(conn: psycopg.Connection, limit: int) -> list[dict]:
+    """The newest runs across all report types, newest first."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        return cur.execute(
+            """
+            SELECT id, report_type, month, status, step, deck_id, error,
+                   started_at, finished_at
+            FROM report_runs
+            ORDER BY id DESC
+            LIMIT %s
+            """,
+            (limit,),
+        ).fetchall()
