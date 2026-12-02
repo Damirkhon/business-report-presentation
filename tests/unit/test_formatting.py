@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from formatting import money, pct, share
+from formatting import money, pct, percent, share
 
 
 @pytest.mark.parametrize(
@@ -53,6 +53,19 @@ def test_money_rounds_half_up(value: Decimal, expected: str) -> None:
 )
 def test_pct_rounds_half_up(value: Decimal, expected: str) -> None:
     assert pct(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("104.2"), "104.2%"),  # unsigned, unlike pct
+        (Decimal("0.0"), "0.0%"),
+        (Decimal("99.95"), "100.0%"),  # half-up
+        (Decimal(50), "50.0%"),
+    ],
+)
+def test_percent(value: Decimal, expected: str) -> None:
+    assert percent(value) == expected
 
 
 @pytest.mark.parametrize(

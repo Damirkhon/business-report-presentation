@@ -18,5 +18,10 @@ def pct(d: Decimal | None) -> str:
     return "n/a" if d is None else f"{d.quantize(TENTH, ROUND_HALF_UP):+.1f}%"
 
 
+def percent(d: Decimal) -> str:
+    """An unsigned level, e.g. target attainment "104.2%". For changes use `pct`."""
+    return f"{d.quantize(TENTH, ROUND_HALF_UP)}%"
+
+
 def share(part: Decimal, total: Decimal) -> str:
-    return f"{(part / total * 100).quantize(TENTH, ROUND_HALF_UP)}%"
+    return percent(part / total * 100)

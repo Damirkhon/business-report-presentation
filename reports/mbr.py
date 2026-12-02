@@ -6,7 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from google.cloud import bigquery
 
 from bq import run_query
-from formatting import TENTH, money, pct, share
+from formatting import money, pct, percent, share
 from insights import Insights
 from sheets import read_targets
 
@@ -154,9 +154,7 @@ def target_text(r: MonthlyReport) -> str:
 
 
 def attainment_text(r: MonthlyReport) -> str:
-    if r.target_attainment_pct is None:
-        return "n/a"
-    return f"{r.target_attainment_pct.quantize(TENTH, ROUND_HALF_UP)}%"
+    return "n/a" if r.target_attainment_pct is None else percent(r.target_attainment_pct)
 
 
 class MonthlyBusinessReview:
