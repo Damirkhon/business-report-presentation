@@ -72,7 +72,9 @@ Decisions made for this spec:
   - **AC-4.2** Two submits run one at a time; the event loop stays responsive meanwhile.
 
 **FR-5 Agent loop** (`agent/loop.py`)
-- `AgentContext(jobs, confirm, today)`; `Conversation` holds history (without system prompt).
+- Context is `agent.tools.ToolContext(jobs, confirm, today)` — defined in `tools.py` (not
+  `loop.py`) because tools need it and `loop` imports `tools`. `Conversation` holds history
+  (without system prompt).
 - `async run_agent(conversation, user_text, ctx, llm) -> str`: prepends a fresh system prompt
   (today's date, latest complete month, rules), calls the LLM, executes tool calls in order,
   appends `tool` messages (`tool_call_id`), repeats until a text answer or `MAX_STEPS = 6`.
