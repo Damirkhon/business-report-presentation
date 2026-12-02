@@ -85,6 +85,14 @@ make test                        # all tests (testcontainers Postgres needs Dock
   fake LLM.
 - How well the model picks tools is measured by `evals/`, not asserted in pytest.
 
+## Working rules for Claude
+
+- Edit code with the Edit/Write tools, not shell heredocs or `sed`, so the format hook runs.
+- Before saying a change is done: `make check` and the relevant tests, with the result stated.
+- Follow the phase loop in `docs/agent-plan.md` § 0; delegate test writing to `test-author`
+  and pre-PR review to `code-reviewer` when the change is more than a few lines.
+- If a rule here conflicts with a request, say so instead of silently picking one.
+
 ## Git workflow
 
 - `main` stays releasable. One branch per feature: `feature/<id>-<slug>`, where `<id>` is the
