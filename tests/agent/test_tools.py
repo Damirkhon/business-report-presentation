@@ -441,6 +441,7 @@ async def test_regenerate_declined(env: Env) -> None:
         "month": "2026-09",
         "status": "declined",
         "deck_url": deck_url("old-deck"),
+        "note": "The user chose to keep the existing deck; nothing was generated.",
     }
     assert len(env.confirm.questions) == 1
     assert deck_url("old-deck") in env.confirm.questions[0]

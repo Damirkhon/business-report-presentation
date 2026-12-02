@@ -162,7 +162,13 @@ async def generate_report(
             "Generate a new one and move the old deck to the trash?"
         )
         if not await ctx.confirm(question):
-            return {**base, "status": "declined", "deck_url": url}
+            return {
+                **base,
+                "status": "declined",
+                "deck_url": url,
+                # Spelled out: without it the 4B model reported "declined because it exists".
+                "note": "The user chose to keep the existing deck; nothing was generated.",
+            }
 
     run = await asyncio.to_thread(pipeline.claim_run, key, m)  # "already running" raises
     ctx.jobs.submit(run)
@@ -278,5 +284,7 @@ async def execute_tool(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
     except ToolError as e:
         return {"error": short(str(e))}
     except Exception as e:  # pipeline/DB failures: report, don't crash the conversation
-        log.warning("tool %s failed", call.name, exc_info=True)
-        return {"error": short(f"{type(e).__name__}: {e}")}
+        error = short(f"{type(e).__name__}: {e}")
+        log.warning("tool %s failed: %s", call.name, error)  # one line in the chat terminal
+        log.debug("tool %s traceback", call.name, exc_info=True)
+        return {"error": error}

@@ -127,7 +127,9 @@ imports `pipeline`, `db`, `reports`, `slides.deck_url`; nothing below imports `a
 
 Manual scenarios: "what reports can you make?" · "create a business review for September" →
 started, link arrives later · "did the September report finish?" · "make a report for December"
-→ validation error explained · "make me a report" → asks which month · "redo September" →
+→ its most recent complete December (2025-12 when today is 2026-12-02; the month-name → YYYY-MM
+table in the system prompt is computed in code) · "make a report for December 2026" →
+validation error explained · "make me a report" → asks which month · "redo September" →
 exists → confirm prompt · two generate requests back-to-back → already running.
 
 ## Out of scope
