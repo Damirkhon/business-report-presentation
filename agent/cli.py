@@ -20,6 +20,7 @@ from agent.tools import ToolContext
 log = logging.getLogger(__name__)
 
 PROMPT = "you> "
+LOG_FILE = "slider-agent.log"
 YES = {"y", "yes"}
 
 
@@ -92,7 +93,7 @@ async def main(llm: LLM | None = None, terminal: Terminal | None = None) -> None
     conversation = Conversation()
 
     term.say("slider-agent: ask for a report, e.g. 'create a business review for September'.")
-    term.say("Type 'quit' or press Ctrl-D to exit.")
+    term.say(f"Type 'quit' or press Ctrl-D to exit. Logs: {LOG_FILE}")
     while True:
         text = await term.ask(PROMPT)
         if text is None or text.strip().lower() in {"quit", "exit"}:
@@ -114,7 +115,13 @@ async def main(llm: LLM | None = None, terminal: Terminal | None = None) -> None
 
 
 def run() -> None:
-    logging.basicConfig(level=logging.WARNING, format="  [%(levelname)s] %(name)s: %(message)s")
+    # Logs go to a file: background jobs log while the prompt waits, and stderr lines would
+    # land in the middle of the chat. Outcomes users need arrive as notifications anyway.
+    logging.basicConfig(
+        filename=LOG_FILE,
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
     for name in ("DATABASE_URL",):
         if not os.environ.get(name):
             sys.exit(f"Set {name} first (see CLAUDE.md § Commands).")

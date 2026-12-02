@@ -479,3 +479,16 @@ def test_run_without_database_url_exits_before_starting(monkeypatch: pytest.Monk
         cli.run()
 
     assert "Set DATABASE_URL first" in str(exc.value.code)
+
+
+def test_run_sends_logs_to_a_file_not_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Background jobs log while the prompt waits; console log lines broke the chat display."""
+    seen: dict[str, Any] = {}
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.setattr("agent.cli.logging.basicConfig", lambda **kwargs: seen.update(kwargs))
+    monkeypatch.setattr(cli.asyncio, "run", lambda coro: coro.close())
+
+    cli.run()
+
+    assert seen["filename"] == cli.LOG_FILE
+    assert "stream" not in seen
