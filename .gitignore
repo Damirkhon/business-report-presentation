@@ -1,0 +1,15 @@
+# secrets
+.env
+client_secret*.json
+*.pem
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# generated output
+*.pptx

@@ -1,0 +1,18 @@
+CREATE TABLE report_runs (
+    id          BIGSERIAL PRIMARY KEY,
+    report_type TEXT        NOT NULL,
+    month       DATE        NOT NULL,
+    status      TEXT        NOT NULL
+                CHECK (status IN ('running', 'succeeded', 'failed', 'needs_review')),
+    step        TEXT,
+    deck_id     TEXT,
+    error       TEXT,
+    started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ
+);
+
+-- At most one *running* run per report type and month: the database enforces it.
+CREATE UNIQUE INDEX one_running_run_per_type_month
+    ON report_runs (report_type, month)
+    WHERE status = 'running';
