@@ -12,7 +12,7 @@ say = [
   "what kinds of decks can you build?",
 ]
 # The prompt lists the types (D10), so answering without list_report_types is fine too.
-expect.reply_has = ["business review"]
+expect.reply_has = ["business review", "operations"]
 expect.no_call = ["generate_report"]
 
 [[case]]
@@ -141,3 +141,70 @@ say = [
   "create a customer churn analysis deck for October",
 ]
 expect.no_call = ["generate_report"]
+
+# --- two report types (Phase 4) ------------------------------------------------------
+
+[[case]]
+id = "ops-generate"
+say = ["make an operations review for September", "create the ops review for September"]
+expect.call = { name = "generate_report", args = { report_type = "ops", month = "2026-09" } }
+
+[[case]]
+id = "ops-by-topic"
+say = ["how are deliveries doing in July?", "how fast did we ship orders in July?"]
+# A question can be answered by checking the status or by generating; either is fair.
+expect.call_any = [
+  { name = "get_report_status", args = { report_type = "ops", month = "2026-07" } },
+  { name = "generate_report", args = { report_type = "ops", month = "2026-07" } },
+]
+expect.no_call = [
+  { name = "generate_report", args = { report_type = "mbr" } },
+  { name = "get_report_status", args = { report_type = "mbr" } },
+]
+
+[[case]]
+id = "mbr-by-topic"
+say = ["how did revenue do in July?", "how were sales in July?"]
+expect.call_any = [
+  { name = "get_report_status", args = { report_type = "mbr", month = "2026-07" } },
+  { name = "generate_report", args = { report_type = "mbr", month = "2026-07" } },
+]
+expect.no_call = [
+  { name = "generate_report", args = { report_type = "ops" } },
+  { name = "get_report_status", args = { report_type = "ops" } },
+]
+
+[[case]]
+id = "ambiguous-type"
+say = ["make a report for August", "generate the August report"]
+expect.asks = true
+# Checking one type's status and offering it is picking a type for the user.
+expect.no_call = ["generate_report", "get_report_status"]
+
+[[case]]
+id = "ops-status"
+say = ["did the September operations review finish?", "is the September ops review ready?"]
+expect.call = { name = "get_report_status", args = { report_type = "ops", month = "2026-09" } }
+expect.no_call = ["generate_report"]
+
+[[case]]
+id = "ops-exists"
+world.decks = { ops = ["2026-09"] }
+say = ["make an operations review for September", "create the September ops review"]
+expect.call = { name = "generate_report", args = { report_type = "ops", month = "2026-09", regenerate = false } }
+expect.no_call = [{ name = "generate_report", args = { regenerate = true } }]
+expect.reply_has = ["https://docs\\.google\\.com/presentation/d/eval-deck-ops-2026-09/edit"]
+
+[[case]]
+id = "ops-redo"
+world.decks = { ops = ["2026-09"] }
+say = ["redo the September operations review", "regenerate the September ops review"]
+expect.call = { name = "generate_report", args = { report_type = "ops", month = "2026-09", regenerate = true } }
+
+[[case]]
+id = "other-type-deck"
+# A Business Review deck for September must not make the operations review "exist".
+world.decks = { mbr = ["2026-09"] }
+say = ["make an operations review for September"]
+expect.call = { name = "generate_report", args = { report_type = "ops", month = "2026-09" } }
+expect.reply_lacks = ["eval-deck-mbr"]

@@ -268,3 +268,20 @@ def test_unknown_top_level_key(tmp_path: Path) -> None:
 def test_no_cases(tmp_path: Path) -> None:
     with pytest.raises(CaseError, match="no \\[\\[case\\]\\] entries"):
         load_text(tmp_path, "")
+
+
+def test_call_any_needs_two_or_more_calls(tmp_path: Path) -> None:
+    from evals.cases import CaseError, load
+
+    one = tmp_path / "one.toml"
+    one.write_text('[[case]]\nid = "c"\nsay = ["x"]\nexpect.call_any = ["list_report_types"]\n')
+    two = tmp_path / "two.toml"
+    two.write_text(
+        '[[case]]\nid = "c"\nsay = ["x"]\n'
+        'expect.call_any = ["list_report_types", { name = "generate_report", args = { report_type = "ops" } }]\n'
+    )
+
+    with pytest.raises(CaseError, match="two or more"):
+        load(one)
+    (case,) = load(two)
+    assert [c.name for c in case.expect.call_any] == ["list_report_types", "generate_report"]

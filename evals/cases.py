@@ -30,6 +30,7 @@ class CallSpec:
 @dataclass(frozen=True)
 class Expect:
     call: CallSpec | None = None
+    call_any: tuple[CallSpec, ...] = ()  # at least one of these (several fair routes)
     no_call: tuple[CallSpec, ...] = ()
     max_calls: Mapping[str, int] = field(default_factory=dict)
     asks: bool = False  # the reply asks a question and nothing was generated
@@ -189,9 +190,17 @@ def _expect(raw: object, where: str) -> Expect:
     if not isinstance(raw, dict) or not raw:
         raise CaseError(f"{where}: expect must be a non-empty table")
     where = f"{where}: expect"
-    _keys(where, raw, {"call", "no_call", "max_calls", "asks", "reply_has", "reply_lacks"})
+    _keys(
+        where,
+        raw,
+        {"call", "call_any", "no_call", "max_calls", "asks", "reply_has", "reply_lacks"},
+    )
 
     call = _call(raw["call"], f"{where}.call", allow_first=True) if "call" in raw else None
+    call_any_raw = raw.get("call_any", [])
+    if not isinstance(call_any_raw, list) or len(call_any_raw) == 1:
+        raise CaseError(f"{where}.call_any: must list two or more calls (one is just `call`)")
+    call_any = tuple(_call(c, f"{where}.call_any", allow_first=False) for c in call_any_raw)
     no_call_raw = raw.get("no_call", [])
     if not isinstance(no_call_raw, list):
         raise CaseError(f"{where}.no_call: must be a list")
@@ -210,6 +219,7 @@ def _expect(raw: object, where: str) -> Expect:
 
     return Expect(
         call=call,
+        call_any=call_any,
         no_call=no_call,
         max_calls=dict(max_calls),
         asks=asks,
