@@ -40,8 +40,9 @@ def test_real_cases_file_loads() -> None:
 def test_real_cases_file_details() -> None:
     by_id = {c.id: c for c in load(CASES_FILE)}
 
-    assert by_id["exists"].world == World(decks=("2026-09",))
-    assert by_id["already-running"].world.running == ("2026-09",)
+    assert by_id["exists"].world == World(decks={"mbr": ("2026-09",)})
+    assert by_id["redo"].world == World(decks={"mbr": ("2026-09",)})
+    assert by_id["already-running"].world == World(running={"mbr": ("2026-09",)})
     assert by_id["missing-month"].expect.asks is True
     assert by_id["status-from-history"].history[0]["role"] == "user"
     assert by_id["recent"].expect.call == CallSpec("list_recent_reports", {"limit": 3})
@@ -99,8 +100,8 @@ id = "full"
 say = ["a", "b"]
 confirm = false
 history = [{ role = "user", content = "hi" }, { role = "assistant", content = "hello" }]
-world.decks = ["2026-09"]
-world.running = ["2026-10"]
+world.decks = { mbr = ["2026-09"] }
+world.running = { mbr = ["2026-10"] }
 expect.asks = true
 expect.reply_has = ["sept(ember)?"]
 expect.reply_lacks = ["check again"]
@@ -113,10 +114,45 @@ expect.reply_lacks = ["check again"]
         {"role": "user", "content": "hi"},
         {"role": "assistant", "content": "hello"},
     )
-    assert case.world == World(decks=("2026-09",), running=("2026-10",))
+    assert case.world == World(decks={"mbr": ("2026-09",)}, running={"mbr": ("2026-10",)})
     assert case.expect.asks is True
     assert case.expect.reply_has == ("sept(ember)?",)
     assert case.expect.reply_lacks == ("check again",)
+
+
+# --- AC-1.1: per-type world tables -----------------------------------------------------
+
+
+def test_world_tables_are_per_report_type(tmp_path: Path) -> None:
+    (case,) = load_text(
+        tmp_path,
+        """
+[[case]]
+id = "per-type"
+say = ["x"]
+expect.asks = true
+world.decks = { mbr = ["2026-09", "2026-08"] }
+world.running = { mbr = [] }
+""",
+    )
+
+    assert case.world.decks == {"mbr": ("2026-09", "2026-08")}
+    assert case.world.running == {"mbr": ()}
+    assert case.world.has_deck("mbr", "2026-08")
+    assert not case.world.has_deck("mbr", "2026-10")
+    assert not case.world.is_running("mbr", "2026-09")
+
+
+def test_world_helpers_look_up_by_type_and_month() -> None:
+    world = World(decks={"mbr": ("2026-09",)}, running={"ops": ("2026-10",)})
+
+    assert world.has_deck("mbr", "2026-09")
+    assert not world.has_deck("ops", "2026-09")  # same month, other type
+    assert not world.has_deck("mbr", "2026-10")
+    assert world.is_running("ops", "2026-10")
+    assert not world.is_running("mbr", "2026-10")
+    assert not World().has_deck("mbr", "2026-09")
+    assert not World().is_running("mbr", "2026-09")
 
 
 # --- AC-1.1: malformed files fail with a message naming the case -----------------------
@@ -155,9 +191,35 @@ expect.reply_lacks = ["check again"]
         # bad regex
         ('say = ["x"]\nexpect.reply_has = ["(unclosed"]', "expect.reply_has: bad regex"),
         ('say = ["x"]\nexpect.reply_lacks = ["[a-"]', "expect.reply_lacks: bad regex"),
-        # world months
-        ('say = ["x"]\nexpect.asks = true\nworld.decks = ["2026-9"]', "must be YYYY-MM"),
-        ('say = ["x"]\nexpect.asks = true\nworld.running = ["September"]', "must be YYYY-MM"),
+        # world tables (AC-1.1): per type, known types only, YYYY-MM months
+        (
+            'say = ["x"]\nexpect.asks = true\nworld.decks = ["2026-09"]',
+            "world.decks must be a table of report type = [months]",
+        ),
+        (
+            'say = ["x"]\nexpect.asks = true\nworld.running = "2026-09"',
+            "world.running must be a table of report type = [months]",
+        ),
+        (
+            'say = ["x"]\nexpect.asks = true\nworld.decks = { ops2 = ["2026-09"] }',
+            "world.decks has unknown report type(s) ['ops2']",
+        ),
+        (
+            'say = ["x"]\nexpect.asks = true\nworld.running = { mbr = ["2026-09"], zz = [] }',
+            "world.running has unknown report type(s) ['zz']",
+        ),
+        (
+            'say = ["x"]\nexpect.asks = true\nworld.decks = { mbr = ["2026-9"] }',
+            "world.decks months must be YYYY-MM, got ['2026-9']",
+        ),
+        (
+            'say = ["x"]\nexpect.asks = true\nworld.running = { mbr = ["September"] }',
+            "world.running months must be YYYY-MM",
+        ),
+        (
+            'say = ["x"]\nexpect.asks = true\nworld.decks = { mbr = "2026-09" }',
+            "world.decks.mbr: must be a list of non-empty strings",
+        ),
         # `first` only in expect.call
         (
             'say = ["x"]\nexpect.no_call = [{ name = "generate_report", first = true }]',

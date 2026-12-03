@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from agent.tools import HANDLERS
+from reports import REPORTS
 
 CASES_FILE = Path(__file__).with_name("cases.toml")
 _MONTH = re.compile(r"^\d{4}-\d{2}$")
@@ -38,10 +39,16 @@ class Expect:
 
 @dataclass(frozen=True)
 class World:
-    """Fake state behind the tools; months are "YYYY-MM" for the only report type, mbr."""
+    """Fake state behind the tools, per report type: {"mbr": ("2026-09",)}, months YYYY-MM."""
 
-    decks: tuple[str, ...] = ()  # months with a finished deck
-    running: tuple[str, ...] = ()  # months with a run in progress
+    decks: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # finished decks
+    running: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # runs in progress
+
+    def has_deck(self, report_type: str, month: str) -> bool:
+        return month in self.decks.get(report_type, ())
+
+    def is_running(self, report_type: str, month: str) -> bool:
+        return month in self.running.get(report_type, ())
 
 
 @dataclass(frozen=True)
@@ -132,14 +139,22 @@ def _world(raw: object, where: str) -> World:
     if not isinstance(raw, dict):
         raise CaseError(f"{where}: world must be a table")
     _keys(f"{where}: world", raw, {"decks", "running"})
-    months = {}
+    parsed: dict[str, dict[str, tuple[str, ...]]] = {}
     for key in ("decks", "running"):
-        values = _strings(f"{where}: world.{key}", raw.get(key, []))
-        bad = [v for v in values if not _MONTH.match(v)]
-        if bad:
-            raise CaseError(f"{where}: world.{key} months must be YYYY-MM, got {bad}")
-        months[key] = values
-    return World(decks=months["decks"], running=months["running"])
+        table = raw.get(key, {})
+        if not isinstance(table, dict):
+            raise CaseError(f"{where}: world.{key} must be a table of report type = [months]")
+        unknown = sorted(set(table) - set(REPORTS))
+        if unknown:
+            raise CaseError(f"{where}: world.{key} has unknown report type(s) {unknown}")
+        parsed[key] = {}
+        for report_type, months in table.items():
+            values = _strings(f"{where}: world.{key}.{report_type}", months)
+            bad = [v for v in values if not _MONTH.match(v)]
+            if bad:
+                raise CaseError(f"{where}: world.{key} months must be YYYY-MM, got {bad}")
+            parsed[key][report_type] = values
+    return World(decks=parsed["decks"], running=parsed["running"])
 
 
 def _call(raw: object, where: str, *, allow_first: bool) -> CallSpec:

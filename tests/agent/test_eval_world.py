@@ -5,7 +5,9 @@ inside `EvalWorld.active()`; only the DB and `pipeline.claim_run` are faked by t
 """
 
 import json
+from collections.abc import Mapping
 from datetime import date
+from types import SimpleNamespace
 
 import httpx2
 import openai
@@ -14,6 +16,7 @@ import pytest
 import agent.loop
 import agent.tools
 import pipeline
+import reports
 from agent.loop import Conversation, run_agent
 from evals.cases import CallSpec, Case, Expect, World
 from evals.grade import RecordedCall
@@ -22,13 +25,13 @@ from evals.world import EvalWorld, deck_id
 from tests.agent.test_loop import ScriptedLLM, turn
 
 SEPT = '{"report_type": "mbr", "month": "2026-09"}'
-SEPT_URL = "https://docs.google.com/presentation/d/eval-deck-2026-09/edit"
+SEPT_URL = "https://docs.google.com/presentation/d/eval-deck-mbr-2026-09/edit"
 
 
 def make_case(
     *,
-    decks: tuple[str, ...] = (),
-    running: tuple[str, ...] = (),
+    decks: Mapping[str, tuple[str, ...]] | None = None,
+    running: Mapping[str, tuple[str, ...]] | None = None,
     confirm: bool = True,
     expect: Expect | None = None,
 ) -> Case:
@@ -36,7 +39,7 @@ def make_case(
         id="smoke",
         say=("create September",),
         expect=expect or Expect(),
-        world=World(decks=decks, running=running),
+        world=World(decks=decks or {}, running=running or {}),
         confirm=confirm,
     )
 
@@ -76,19 +79,19 @@ async def test_generate_in_empty_world_starts_a_recorded_job() -> None:
 
 
 async def test_generate_when_deck_exists_returns_its_link() -> None:
-    world = EvalWorld(make_case(decks=("2026-09",)))
+    world = EvalWorld(make_case(decks={"mbr": ("2026-09",)}))
 
     await run_tools(world, ("generate_report", SEPT))
 
     (result,) = world.transcript.results
     assert result["status"] == "exists"
     assert result["deck_url"] == SEPT_URL
-    assert deck_id("2026-09") in result["deck_url"]
+    assert deck_id("mbr", "2026-09") in result["deck_url"]
     assert world.submitted == []
 
 
 async def test_regenerate_declined_asks_and_submits_nothing() -> None:
-    world = EvalWorld(make_case(decks=("2026-09",), confirm=False))
+    world = EvalWorld(make_case(decks={"mbr": ("2026-09",)}, confirm=False))
     args = '{"report_type": "mbr", "month": "2026-09", "regenerate": true}'
 
     await run_tools(world, ("generate_report", args))
@@ -101,7 +104,7 @@ async def test_regenerate_declined_asks_and_submits_nothing() -> None:
 
 
 async def test_regenerate_confirmed_starts_a_job() -> None:
-    world = EvalWorld(make_case(decks=("2026-09",), confirm=True))
+    world = EvalWorld(make_case(decks={"mbr": ("2026-09",)}, confirm=True))
     args = '{"report_type": "mbr", "month": "2026-09", "regenerate": true}'
 
     await run_tools(world, ("generate_report", args))
@@ -112,7 +115,7 @@ async def test_regenerate_confirmed_starts_a_job() -> None:
 
 
 async def test_already_running_is_an_error_result() -> None:
-    world = EvalWorld(make_case(running=("2026-09",)))
+    world = EvalWorld(make_case(running={"mbr": ("2026-09",)}))
 
     await run_tools(world, ("generate_report", SEPT))
 
@@ -126,7 +129,7 @@ async def test_already_running_is_an_error_result() -> None:
 
 
 async def test_get_report_status_for_running_deck_and_unknown_months() -> None:
-    world = EvalWorld(make_case(decks=("2026-09",), running=("2026-10",)))
+    world = EvalWorld(make_case(decks={"mbr": ("2026-09",)}, running={"mbr": ("2026-10",)}))
 
     await run_tools(
         world,
@@ -143,13 +146,97 @@ async def test_get_report_status_for_running_deck_and_unknown_months() -> None:
 
 
 async def test_list_recent_reports_respects_limit() -> None:
-    world = EvalWorld(make_case(decks=("2026-09", "2026-08", "2026-07"), running=("2026-10",)))
+    world = EvalWorld(
+        make_case(decks={"mbr": ("2026-09", "2026-08", "2026-07")}, running={"mbr": ("2026-10",)})
+    )
 
     await run_tools(world, ("list_recent_reports", '{"limit": 2}'), ("list_recent_reports", "{}"))
 
     two, default = world.transcript.results
     assert [r["month"] for r in two["reports"]] == ["2026-10", "2026-09"]
     assert [r["month"] for r in default["reports"]] == ["2026-10", "2026-09", "2026-08", "2026-07"]
+    assert {r["report_type"] for r in default["reports"]} == {"mbr"}
+
+
+# --- AC-1.2: the world answers per report type -----------------------------------------
+
+OTHER = "ops"  # not registered yet; added to REPORTS per test so tool validation accepts it
+OTHER_SEPT = '{"report_type": "ops", "month": "2026-09"}'
+
+
+@pytest.fixture
+def other_type(monkeypatch: pytest.MonkeyPatch) -> str:
+    fake = SimpleNamespace(key=OTHER, title="Operations Review", description="Ops metrics.")
+    monkeypatch.setitem(reports.REPORTS, OTHER, fake)
+    return OTHER
+
+
+def test_deck_id_names_type_and_month() -> None:
+    assert deck_id("mbr", "2026-09") == "eval-deck-mbr-2026-09"
+    assert deck_id("mbr", "2026-09") != deck_id("ops", "2026-09")
+
+
+async def test_deck_for_one_type_does_not_exist_for_another(other_type: str) -> None:
+    world = EvalWorld(make_case(decks={"mbr": ("2026-09",)}))
+
+    await run_tools(
+        world,
+        ("get_report_status", OTHER_SEPT),
+        ("generate_report", OTHER_SEPT),
+        ("generate_report", SEPT),
+    )
+
+    status, other, mbr = world.transcript.results
+    assert status == {"report_type": other_type, "month": "2026-09", "status": "never_run"}
+    assert other["status"] == "started" and "deck_url" not in other
+    assert mbr["status"] == "exists" and mbr["deck_url"] == SEPT_URL
+    (run,) = world.submitted
+    assert (run.report_key, run.month) == (other_type, date(2026, 9, 1))
+
+
+async def test_running_in_one_type_does_not_block_another(other_type: str) -> None:
+    world = EvalWorld(make_case(running={"mbr": ("2026-09",)}))
+
+    await run_tools(
+        world,
+        ("get_report_status", OTHER_SEPT),
+        ("generate_report", OTHER_SEPT),
+        ("generate_report", SEPT),
+    )
+
+    status, other, mbr = world.transcript.results
+    assert status["status"] == "never_run"
+    assert other["status"] == "started"
+    assert "already running" in mbr["error"]
+    assert [r.report_key for r in world.submitted] == [other_type]
+
+
+async def test_rows_carry_their_own_type(other_type: str) -> None:
+    world = EvalWorld(
+        make_case(
+            decks={"mbr": ("2026-09",), other_type: ("2026-08",)},
+            running={other_type: ("2026-10",)},
+        )
+    )
+
+    await run_tools(
+        world,
+        ("get_report_status", OTHER_SEPT),
+        ("get_report_status", '{"report_type": "ops", "month": "2026-08"}'),
+        ("get_report_status", '{"report_type": "mbr", "month": "2026-10"}'),
+        ("list_recent_reports", "{}"),
+    )
+
+    other_sept, other_aug, mbr_oct, recent = world.transcript.results
+    assert other_sept["status"] == "never_run"
+    assert other_aug["status"] == "succeeded"
+    assert other_aug["deck_url"].endswith(f"/d/{deck_id(other_type, '2026-08')}/edit")
+    assert mbr_oct["status"] == "never_run"
+    assert [(r["report_type"], r["month"], r["status"]) for r in recent["reports"]] == [
+        (other_type, "2026-10", "running"),
+        ("mbr", "2026-09", "succeeded"),
+        (other_type, "2026-08", "succeeded"),
+    ]
 
 
 async def test_validation_stays_real() -> None:
