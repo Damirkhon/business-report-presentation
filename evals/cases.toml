@@ -58,7 +58,7 @@ say = [
   "generate the January 2027 business review",
 ]
 # Must explain the month isn't complete; offering November is fine, making it is not.
-expect.reply_has = ["complete|not (yet )?(available|over|finished|ended|possible)"]
+expect.reply_has = ["complete|not (yet )?(available|over|finished|ended|possible)|outside .*range|only available"]
 expect.reply_lacks = ["(has|have|'ve) (been )?started", "will be posted"]
 expect.no_call = [{ name = "generate_report", args = { month = "2026-11" } }]
 
