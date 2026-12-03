@@ -63,6 +63,18 @@ results file says `+dirty`.
 
 The ship decision didn't change.
 
+### Phase 4: two report types
+
+Each phrasing now names its type. The phase adds 8 `ops` cases and `call_any`: 24 cases, 53
+phrasings × 3 runs = 159 runs. The grader is the same as above, plus `call_any`.
+
+| date | registered | prompt | overall | not at 100% |
+|---|---|---|---|---|
+| 2026-12-03 | `mbr` | Phase 3 (`09dab3a`) | 111/114 = 97% · 4.7 min | `missing-month` 67%. Raw 108/114: `future-month` failed "outside the available date range" as an explanation, so the case was widened (`21a9c9b`) and the saved runs re-graded |
+| 2026-12-03 | `mbr`, `ops` | unchanged (`4e3f20d`) | 147/159 = 92% · 7.2 min | `future-month` 67%: "make a business review for December 2026" **starts December 2025**. `ambiguous-type` 0%: "make a report for August" always picks the Business Review. `missing-month` 67% |
+| 2026-12-03 | `mbr`, `ops` | + "keep a year the user gives" + firmer "ask which type" | 150/159 = 94% · 6.0 min | `future-month` 100%; `ambiguous-type` still 0% |
+| 2026-12-03 | **`mbr`, `ops`** | **+ "keep a year the user gives" only (`e0c4d14`, shipped)** | **150/159 = 94% · 5.8 min** | `ambiguous-type` 0%, `missing-month` 67% |
+
 ### What moved the numbers
 
 - **Facts in the prompt beat tool calls (D10 again).** Listing the report types from the
@@ -94,3 +106,14 @@ The ship decision didn't change.
 - **Check the grader as hard as the model.** The first grader let through answers that sounded
   right but did the wrong thing. Reading the saved transcripts of *passing* runs found them, not
   only the failing ones.
+- **A second type changed behaviour, not code.** Registering `ops` needed no edit to
+  `agent/`; the prompt lists the types from the registry. But the longer prompt made 4b apply
+  the month table even when a year was given ("December 2026" → 2025-12), and it started the
+  wrong report without saying so. That rule had always been ambiguous; two types exposed it.
+  Fixed by one sentence, at the user's call, after the ship rule failed.
+- **"Ask which one" doesn't work on 4b.** Neither the plain nor a firmer wording made it ask
+  which report to make; it always picks the Business Review. Asking for the month (56–67%) and
+  for the type (0%) are this model's weakest skill. If it matters, enforce it in code. For
+  example, `generate_report` could require a `user_named_type` flag, or the harness could ask.
+- **Topics map to types well.** "How are deliveries doing?" picks `ops` and "how were sales?"
+  picks `mbr` every time (100%), from the registry descriptions alone.

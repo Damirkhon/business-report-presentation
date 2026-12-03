@@ -31,10 +31,16 @@ def test_real_cases_file_loads() -> None:
     cases = load(CASES_FILE)
 
     ids = [c.id for c in cases]
-    assert len(cases) == 16
+    # No exact count: adding a case must not break this test.
     assert len(set(ids)) == len(ids)
     assert all(c.say for c in cases)
     assert {"missing-month", "exists", "redo", "already-running", "status-from-history"} <= set(ids)
+    # Phase 4: two report types.
+    assert {"ops-by-topic", "mbr-by-topic", "ambiguous-type", "other-type-deck"} <= set(ids)
+    by_id = {c.id: c for c in cases}
+    assert by_id["other-type-deck"].world.has_deck("mbr", "2026-09")
+    assert not by_id["other-type-deck"].world.has_deck("ops", "2026-09")
+    assert len(by_id["ops-by-topic"].expect.call_any) == 2
 
 
 def test_real_cases_file_details() -> None:

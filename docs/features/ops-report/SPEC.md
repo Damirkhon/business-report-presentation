@@ -167,13 +167,17 @@ Decisions made for this spec:
 - ~~Is `APPROX_QUANTILES` stable?~~ Not guaranteed, so `PERCENTILE_CONT` is used.
 
 ## Definition of Done
-- [ ] AC-1.*, AC-2.1, AC-3.* covered by passing tests
-- [ ] `make check` clean, `make test` green
-- [ ] No changes to `pipeline.py`, `main.py`, `agent/`, `insights.py`, `slides.py`, `db.py`
-- [ ] Operations Review deck for 2026-10 generated from the CLI and from the chat (AC-4.1)
-- [ ] `evals/README.md` has the `mbr` re-baseline and the two-type run; ship rule applied
+- [x] AC-1.*, AC-2.1, AC-3.* covered by passing tests
+- [x] `make check` clean, `make test` green
+- [x] No changes to `pipeline.py`, `main.py`, `insights.py`, `slides.py`, `db.py`. **`agent/` changed:**
+      one prompt sentence (keep a year the user gives), raised under the FR-5 ship rule and
+      approved by the user
+- [x] Operations Review deck generated from the CLI (2026-10) and from the chat (2026-09)
+      (AC-4.1)
+- [x] `evals/README.md` has the `mbr` re-baseline and the two-type run; ship rule applied
       (AC-5.1)
-- [ ] `CLAUDE.md` config and `docs/agent-plan.md` Phase 4 status updated
+- [x] `docs/agent-plan.md` Phase 4 status updated. `CLAUDE.md` needed nothing: its
+      `<KEY>_TEMPLATE_ID` config line already covers `OPS_TEMPLATE_ID`
 
 ## Appendix: template placeholders
 Copy the MBR template ("Make a copy"), keep its look, and lay out four slides. Each

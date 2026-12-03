@@ -17,8 +17,8 @@ reasoning behind it.
 | 1 Pipeline seams + DB test harness | `feature/p1-pipeline-seams` | ✅ done |
 | 2 Agent core in the terminal | `feature/p2-agent-core` | ✅ done |
 | 3 Agent evals | `feature/p3-agent-evals` | ✅ done |
-| 4 Second report type (ops) | `feature/p4-ops-report` | ⏭ next |
-| 5 Slack | `feature/p5-slack` | — |
+| 4 Second report type (ops) | `feature/p4-ops-report` | ✅ done |
+| 5 Slack | `feature/p5-slack` | ⏭ next |
 | 6 Optional extensions | one branch each | — |
 
 Phase 0 delivered: secrets ignored in git and Docker; `schema.sql` matches the
@@ -238,7 +238,7 @@ Results (`evals/README.md`):
 Open: "I need a business review" still picks the latest month. If that matters, enforce it in
 code rather than in the prompt.
 
-### Phase 4 — Second report type (`feature/p4-ops-report`)
+### Phase 4 — Second report type (`feature/p4-ops-report`) ✅
 `reports/ops.py` (orders, inventory_items, distribution_centers: shipping and delivery
 times, return rate) with its own template and `OPS_TEMPLATE_ID`. No changes to
 `pipeline.py`, `main.py` or `agent/` — if any are needed, the abstraction leaked. Unit tests
@@ -249,6 +249,20 @@ Evals first (from the Phase 3 review): with two types the prompt says "ask which
 no type is named, so many eval phrasings ("make a report for December") become ambiguous.
 Make every phrasing name a type, add an `ambiguous-type` case that expects `asks`, key
 `world.decks` / `world.running` by type in `evals/world.py`, then re-baseline.
+
+*Delivered:* spec at `docs/features/ops-report/SPEC.md`. Adding the report took one module
+(`reports/ops.py`), one registry line, a template and `OPS_TEMPLATE_ID`. There were no changes
+to `pipeline.py`, `main.py`, `slides.py`, `db.py` or `insights.py`, so the abstraction held
+for code.
+
+It did not hold for agent behaviour (`evals/README.md`):
+- The longer prompt made qwen3.5:4b swap a year the user gave. One sentence in
+  `agent/loop.py` fixed it, at the user's call, after the ship rule failed.
+- "Make a report for August" still picks the Business Review instead of asking which one.
+  This is a known gap; enforce it in code if it matters.
+
+The data has future-dated events, so ops counts events only up to the build time
+(`data_as_of`). Eval results: 97% with one type, 94% with two.
 
 ### Phase 5 — Slack (`feature/p5-slack`, SPEC first)
 1. Free Slack workspace; app with Socket Mode, scopes `app_mentions:read`, `chat:write`,
