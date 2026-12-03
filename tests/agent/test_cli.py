@@ -485,6 +485,7 @@ def test_run_sends_logs_to_a_file_not_the_chat(monkeypatch: pytest.MonkeyPatch) 
     """Background jobs log while the prompt waits; console log lines broke the chat display."""
     seen: dict[str, Any] = {}
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.delenv("AGENT_LOG_FILE", raising=False)
     monkeypatch.setattr("agent.cli.logging.basicConfig", lambda **kwargs: seen.update(kwargs))
     monkeypatch.setattr(cli.asyncio, "run", lambda coro: coro.close())
 
@@ -492,3 +493,15 @@ def test_run_sends_logs_to_a_file_not_the_chat(monkeypatch: pytest.MonkeyPatch) 
 
     assert seen["filename"] == cli.LOG_FILE
     assert "stream" not in seen
+
+
+def test_agent_log_file_env_overrides_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.setenv("AGENT_LOG_FILE", "/tmp/elsewhere.log")
+    monkeypatch.setattr("agent.cli.logging.basicConfig", lambda **kwargs: seen.update(kwargs))
+    monkeypatch.setattr(cli.asyncio, "run", lambda coro: coro.close())
+
+    cli.run()
+
+    assert seen["filename"] == "/tmp/elsewhere.log"

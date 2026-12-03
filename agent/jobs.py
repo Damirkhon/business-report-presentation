@@ -10,7 +10,6 @@ from collections.abc import Awaitable, Callable
 
 import pipeline
 from agent.tools import short
-from insights import NeedsReview
 from reports import REPORTS
 from slides import deck_url
 
@@ -63,7 +62,7 @@ class JobRunner:
         async with self._slots:
             try:
                 deck_id = await asyncio.to_thread(pipeline.execute_run, run)
-            except NeedsReview:
+            except pipeline.NeedsReview:  # via pipeline: agent/ doesn't reach past it
                 text = (
                     f"⚠️ {_label(run)} needs review: the generated insights failed validation "
                     f"(run {run.run_id})."

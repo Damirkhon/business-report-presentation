@@ -65,7 +65,7 @@ No `src/`, no installable package.
 - **Logging**: `logging.getLogger(__name__)` in modules; `print` only for CLI output and
   `__main__` debug blocks.
 - **Config & secrets**: env vars only (`DATABASE_URL`, `SHEET_ID`, `<KEY>_TEMPLATE_ID`,
-  `OLLAMA_URL`, `AGENT_MODEL`, `AGENT_BASE_URL`, later `SLACK_*`). `.env` and `client_secret*.json` are git- and
+  `OLLAMA_URL`, `AGENT_MODEL`, `AGENT_BASE_URL`, `AGENT_LOG_FILE`, later `SLACK_*`). `.env` and `client_secret*.json` are git- and
   docker-ignored; never read, print or commit them.
 
 ## Commands

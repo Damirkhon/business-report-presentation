@@ -63,11 +63,14 @@ def parse_completion(completion: ChatCompletion) -> AssistantTurn:
             continue  # custom tool types are not used here
         arguments, error = parse_arguments(tc.function.arguments)
         calls.append(ToolCall(tc.id, tc.function.name, arguments, error))
+        # Invalid JSON goes back into history as "{}": servers may reject past tool calls whose
+        # arguments don't parse (a 400), and the model still sees the error in the tool result.
+        history_args = tc.function.arguments if error is None else "{}"
         raw_calls.append(
             {
                 "id": tc.id,
                 "type": "function",
-                "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                "function": {"name": tc.function.name, "arguments": history_args},
             }
         )
 

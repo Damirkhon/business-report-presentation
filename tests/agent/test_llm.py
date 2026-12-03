@@ -198,11 +198,12 @@ def test_parse_completion_malformed_arguments_do_not_raise() -> None:  # AC-1.2
     assert bad.arguments_error is not None
     assert bad.arguments_error.startswith("arguments are not valid JSON")
     assert ok == ToolCall("call_ok", "list_report_types", {}, None)
-    # The raw string stays in history so the tool result can reference this call id.
+    # History keeps the call id (the tool result references it) but replaces the invalid
+    # JSON with "{}": servers may reject past tool calls whose arguments don't parse.
     assert turn.message["tool_calls"][0] == {
         "id": "call_bad",
         "type": "function",
-        "function": {"name": "generate_report", "arguments": raw},
+        "function": {"name": "generate_report", "arguments": "{}"},
     }
 
 

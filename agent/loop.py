@@ -124,9 +124,15 @@ async def _turn(
         prompt = {"role": "system", "content": system_prompt(ctx.today())}
         try:
             turn = await llm.chat([prompt, *history], TOOL_SCHEMAS)
-        except (openai.APIConnectionError, openai.InternalServerError):
-            # Unreachable, timed out (APITimeoutError is a connection error) or 5xx. Anything
-            # else, e.g. 400, means our request is wrong: a bug, so it propagates.
+        except (
+            openai.APIConnectionError,
+            openai.InternalServerError,
+            openai.NotFoundError,
+            openai.RateLimitError,
+        ):
+            # Unreachable, timed out (APITimeoutError is a connection error), 5xx, model not
+            # pulled (404) or rate-limited (429). Anything else, e.g. 400, means our request is
+            # wrong: a bug, so it propagates.
             log.warning("LLM call failed", exc_info=True)
             return _reply(history, MODEL_UNAVAILABLE_REPLY)
 

@@ -524,9 +524,19 @@ async def test_bad_request_propagates_and_history_is_untouched(ctx: ToolContext)
     assert conversation.messages == PRIOR
 
 
-async def test_server_error_means_model_unavailable(ctx: ToolContext) -> None:
+@pytest.mark.parametrize(
+    ("cls", "status"),
+    [
+        (openai.InternalServerError, 500),
+        (openai.NotFoundError, 404),  # model not pulled
+        (openai.RateLimitError, 429),
+    ],
+)
+async def test_server_side_errors_mean_model_unavailable(
+    ctx: ToolContext, cls: type[openai.APIStatusError], status: int
+) -> None:
     conversation = Conversation()
-    llm = ScriptedLLM(error=_http_error(openai.InternalServerError, 500))
+    llm = ScriptedLLM(error=_http_error(cls, status))
 
     assert await run_agent(conversation, "status?", ctx, llm) == MODEL_UNAVAILABLE_REPLY
     assert roles(conversation.messages) == ["user", "assistant"]

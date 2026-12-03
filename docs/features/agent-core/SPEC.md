@@ -90,7 +90,8 @@ Decisions made for this spec:
   (changed from `to_thread(input)`, whose worker thread would keep the process alive after
   quit/Ctrl-C until Enter). Job notifications print above a waiting prompt and redraw it;
   `confirm` asks `[y/N]` from the same queue. End of input is sticky: every later read is EOF.
-- Tool calls traced as `  → name(args)`; logging at WARNING to stderr.
+- Tool calls traced as `  → name(args)`; logging at INFO to `slider-agent.log`
+  (`AGENT_LOG_FILE` overrides), not stderr: background jobs log while the prompt waits.
 - `quit` / Ctrl-D exits; with jobs running it says so and waits (Ctrl-C abandons).
   - **AC-6.1** The prompt accepts input while a report is generating.
 
@@ -145,8 +146,8 @@ running report, a second report type, multi-user concurrency beyond the job sema
 - How reliably does `qwen3.5:4b` emit tool calls via `/v1`? Observed in task 5, measured in Phase 3.
 
 ## Definition of Done
-- [ ] AC-1.* … AC-6.* covered by passing tests (AC-6.1 manually)
-- [ ] `make check` clean, `make test` green
-- [ ] No changes to `pipeline.py`, `reports/`, `insights.py`, `slides.py`, `db.py`
-- [ ] `CLAUDE.md` and `docs/agent-plan.md` updated (D8 → OpenAI-compatible client, Phase 2 status)
-- [ ] Manually verified: all seven scenarios above; the deck link arrives after "started"
+- [x] AC-1.* … AC-6.* covered by passing tests (AC-6.1 manually)
+- [x] `make check` clean, `make test` green
+- [x] No changes to `pipeline.py`, `reports/`, `insights.py`, `slides.py`, `db.py`
+- [x] `CLAUDE.md` and `docs/agent-plan.md` updated (D8 → OpenAI-compatible client, Phase 2 status)
+- [x] Manually verified: the scenarios above (the "make me a report" clarification is a Phase 3 eval); the deck link arrives after "started"
