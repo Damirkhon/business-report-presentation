@@ -86,8 +86,9 @@ Decisions made for this spec:
   `value` carries a one-off token. It awaits an `asyncio.Future` stored under that token,
   together with the requester's user id.
 - The `@app.action` handler:
-  - **requester:** resolve the future, then edit the message to show the choice and remove the
-    buttons;
+  - **requester:** resolve the future. The waiting `confirm` then edits the message to show the
+    choice and remove the buttons. It owns the message, so the edit happens exactly once,
+    whether answered or timed out (decided in task 4);
   - **anyone else:** an ephemeral "only <@user> can confirm this";
   - **unknown or expired token:** an ephemeral "this question has expired".
 - **Timeout:** after 120 s → `False`; the message is edited to "No answer, kept the existing

@@ -12,11 +12,13 @@ import asyncio
 import logging
 import os
 import re
+import secrets
 import sys
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any, Protocol
 
 import pipeline
@@ -36,6 +38,12 @@ EMPTY_HINT = "Ask me for a report, e.g. “create an operations review for Septe
 NOT_ENABLED = "I'm not enabled in this channel. Send me a direct message instead."
 RATE_LIMITED = "You're sending messages faster than I can handle. Please wait a few minutes."
 FAILED = "Something went wrong ({}). Please try again."
+
+CONFIRM_TIMEOUT = 120  # seconds; no answer counts as "no" (spec FR-4)
+YES_ACTION, NO_ACTION = "confirm_yes", "confirm_no"
+YES_LABEL, NO_LABEL = "Yes, replace", "No, keep it"
+TIMED_OUT = "No answer, kept the existing deck."
+EXPIRED = "This question has expired."
 
 Clock = Callable[[], float]
 Confirm = Callable[[str], Awaitable[bool]]
@@ -174,11 +182,161 @@ class ThreadJobs:
         self.runner.submit(run, self.notify)
 
 
-ConfirmFactory = Callable[[SlackClient, str, str | None, str], Confirm]
+class ButtonClient(Protocol):
+    """What `Confirmations` needs from `AsyncWebClient`: messages with buttons, edited later."""
+
+    async def chat_postMessage(
+        self,
+        *,
+        channel: str,
+        text: str | None = None,
+        thread_ts: str | None = None,
+        blocks: Sequence[dict[str, Any]] | None = None,
+    ) -> Any: ...
+
+    async def chat_update(
+        self,
+        *,
+        channel: str,
+        ts: str,
+        text: str | None = None,
+        blocks: Sequence[dict[str, Any]] | None = None,
+    ) -> Any: ...
+
+    async def chat_postEphemeral(
+        self, *, channel: str, user: str, text: str | None = None, thread_ts: str | None = None
+    ) -> Any: ...
+
+
+class Answer(Enum):
+    ACCEPTED = "accepted"
+    NOT_REQUESTER = "not_requester"
+    EXPIRED = "expired"
+
+
+@dataclass
+class _Pending:
+    requester: str
+    future: asyncio.Future[bool]
+
+
+def _text_block(text: str) -> dict[str, Any]:
+    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+
+
+def _button(label: str, action_id: str, value: str, style: str | None = None) -> dict[str, Any]:
+    button: dict[str, Any] = {
+        "type": "button",
+        "action_id": action_id,
+        "text": {"type": "plain_text", "text": label},
+        "value": value,
+    }
+    if style:
+        button["style"] = style
+    return button
+
+
+class Confirmations:
+    """D5 in Slack: a yes/no question with buttons only the requester may press.
+
+    `asker(...)` returns the `confirm` for one turn's `ToolContext`. Each question gets a
+    one-off token carried in the buttons' `value`; the action handler resolves the waiting
+    future through `answer`. The asker owns the message: it edits it once the answer is in or
+    the timeout passes, so the buttons are removed exactly once.
+    """
+
+    def __init__(self, client: ButtonClient, timeout: float = CONFIRM_TIMEOUT) -> None:
+        self._client = client
+        self._timeout = timeout
+        self._pending: dict[str, _Pending] = {}
+
+    @property
+    def pending(self) -> int:
+        return len(self._pending)
+
+    def asker(self, channel: str, thread_ts: str | None, requester: str) -> Confirm:
+        async def confirm(question: str) -> bool:
+            return await self.ask(channel, thread_ts, requester, question)
+
+        return confirm
+
+    async def ask(self, channel: str, thread_ts: str | None, requester: str, question: str) -> bool:
+        token = secrets.token_urlsafe(12)
+        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self._pending[token] = _Pending(requester, future)
+        try:
+            try:
+                response = await self._client.chat_postMessage(
+                    channel=channel,
+                    thread_ts=thread_ts,
+                    text=question,  # notification / fallback text
+                    blocks=[
+                        _text_block(question),
+                        {
+                            "type": "actions",
+                            "elements": [
+                                _button(YES_LABEL, YES_ACTION, token, style="danger"),
+                                _button(NO_LABEL, NO_ACTION, token),
+                            ],
+                        },
+                    ],
+                )
+            except Exception:  # can't ask → the answer is no (D5: never replace unasked)
+                log.exception("could not post confirmation in %s", channel)
+                return False
+            try:
+                answer = await asyncio.wait_for(future, self._timeout)
+            except TimeoutError:
+                answer, outcome = False, TIMED_OUT
+            else:
+                outcome = f"<@{requester}> chose: {YES_LABEL if answer else NO_LABEL}."
+            await self._close(channel, response["ts"], f"{question}\n→ {outcome}")
+            return answer
+        finally:
+            self._pending.pop(token, None)
+
+    def answer(self, token: str, user: str, yes: bool) -> tuple[Answer, str | None]:
+        """A button press. Returns the outcome and the requester (for the "only …" notice)."""
+        pending = self._pending.get(token)
+        if pending is None or pending.future.done():
+            return Answer.EXPIRED, None
+        if user != pending.requester:
+            return Answer.NOT_REQUESTER, pending.requester
+        del self._pending[token]
+        pending.future.set_result(yes)
+        return Answer.ACCEPTED, pending.requester
+
+    async def _close(self, channel: str, ts: str, text: str) -> None:
+        try:
+            await self._client.chat_update(
+                channel=channel, ts=ts, text=text, blocks=[_text_block(text)]
+            )
+        except Exception:
+            log.exception("could not update confirmation %s in %s", ts, channel)
+
+
+async def handle_action(
+    body: dict[str, Any], client: ButtonClient, confirmations: Confirmations
+) -> None:
+    """A Yes/No press (Bolt has already acked it)."""
+    action = (body.get("actions") or [{}])[0]
+    user = body.get("user", {}).get("id", "")
+    channel = body.get("channel", {}).get("id", "")
+    thread_ts = body.get("message", {}).get("thread_ts")
+    outcome, requester = confirmations.answer(
+        action.get("value", ""), user, action.get("action_id") == YES_ACTION
+    )
+    if outcome is Answer.ACCEPTED or not channel or not user:
+        return
+    text = EXPIRED if outcome is Answer.EXPIRED else f"Only <@{requester}> can confirm this."
+    try:
+        await client.chat_postEphemeral(channel=channel, user=user, text=text, thread_ts=thread_ts)
+    except Exception:
+        log.exception("could not post ephemeral notice in %s", channel)
 
 
 async def no_confirm(question: str) -> bool:
-    """Until buttons exist (task 4): never replace a deck."""
+    """Without buttons (no `Confirmations` configured): never replace a deck."""
     return False
 
 
@@ -191,8 +349,7 @@ class Deps:
     store: ConversationStore = field(default_factory=ConversationStore)
     limiter: RateLimiter = field(default_factory=RateLimiter)
     seen: SeenEvents = field(default_factory=SeenEvents)
-    # (client, channel, thread_ts, requester) → confirm(question)
-    make_confirm: ConfirmFactory = lambda client, channel, thread, user: no_confirm
+    confirmations: Confirmations | None = None  # None: replacing is always declined
 
 
 async def post(client: SlackClient, channel: str, thread_ts: str | None, text: str) -> None:
@@ -243,7 +400,9 @@ async def handle_message(body: dict[str, Any], client: SlackClient, deps: Deps) 
 
     ctx = ToolContext(
         jobs=ThreadJobs(deps.jobs, notify),
-        confirm=deps.make_confirm(client, channel, thread, user),
+        confirm=(
+            deps.confirmations.asker(channel, thread, user) if deps.confirmations else no_confirm
+        ),
     )
     entry = deps.store.get(conversation_key(event))
     async with entry.lock:
@@ -287,6 +446,14 @@ def build_app(deps: Deps, bot_token: str) -> Any:
         if is_dm(body.get("event", {})):  # channel messages arrive as app_mention instead
             spawn(body, client)
 
+    @app.action(re.compile(f"^({YES_ACTION}|{NO_ACTION})$"))
+    async def on_confirm(
+        ack: Callable[[], Awaitable[None]], body: dict[str, Any], client: Any
+    ) -> None:
+        await ack()  # within 3 s, or Slack shows the user an error
+        if deps.confirmations is not None:
+            await handle_action(body, client, deps.confirmations)
+
     return app
 
 
@@ -301,6 +468,7 @@ async def main() -> None:
     # The bot's own user id, to strip its mention from messages. Placeholder until auth_test.
     deps = Deps(llm=llm, jobs=jobs, bot_user_id="", allowed_channels=channels)
     app = build_app(deps, bot_token)
+    deps.confirmations = Confirmations(app.client)
     deps.bot_user_id = (await app.client.auth_test())["user_id"]
     log.info("connected as %s; allowed channels: %s", deps.bot_user_id, sorted(channels) or "none")
     await AsyncSocketModeHandler(app, app_token).start_async()
