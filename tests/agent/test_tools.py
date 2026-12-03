@@ -81,13 +81,15 @@ class FakeDB:
 class FakeClaim:
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
-        self.calls: list[tuple[str, date]] = []
+        self.calls: list[tuple[str, date, bool]] = []  # (key, month, replace)
 
-    def __call__(self, key: str, month: date) -> pipeline.Run:
-        self.calls.append((key, month))
+    def __call__(self, key: str, month: date, *, replace: bool = True) -> pipeline.Run:
+        self.calls.append((key, month, replace))
         if self.error is not None:
             raise self.error
-        return pipeline.Run(run_id=42, report_key=key, month=month, template_id="tmpl")
+        return pipeline.Run(
+            run_id=42, report_key=key, month=month, template_id="tmpl", replace=replace
+        )
 
 
 class Env:
@@ -457,17 +459,30 @@ async def test_regenerate_confirmed(env: Env) -> None:
     assert result["run_id"] == 42
     assert len(env.confirm.questions) == 1
     assert deck_url("old-deck") in env.confirm.questions[0]
-    assert env.claim.calls == [("mbr", SEP)]
+    assert env.claim.calls == [("mbr", SEP, True)]  # AC-1.2: confirmed → may replace
     assert env.jobs.submitted == [
-        pipeline.Run(run_id=42, report_key="mbr", month=SEP, template_id="tmpl")
+        pipeline.Run(run_id=42, report_key="mbr", month=SEP, template_id="tmpl", replace=True)
     ]
 
 
 async def test_regenerate_without_existing_deck_does_not_confirm(env: Env) -> None:
+    """AC-1.2: no deck on record (e.g. only an orphan from a failed run) → nothing to confirm,
+    and the claim may replace, so the month isn't blocked forever."""
     result = await env.call("generate_report", {**GEN, "regenerate": True})
     assert result["status"] == "started"
     assert env.confirm.questions == []
-    assert len(env.jobs.submitted) == 1
+    assert env.claim.calls == [("mbr", SEP, True)]
+    assert [r.replace for r in env.jobs.submitted] == [True]
+
+
+@pytest.mark.parametrize("arguments", [GEN, {**GEN, "regenerate": False}])
+async def test_plain_request_claims_without_replace(env: Env, arguments: dict[str, Any]) -> None:
+    """AC-1.2: regenerate=false (explicit or default) never lets the run trash a deck."""
+    result = await env.call("generate_report", arguments)
+    assert result["status"] == "started"
+    assert env.confirm.questions == []
+    assert env.claim.calls == [("mbr", SEP, False)]
+    assert [r.replace for r in env.jobs.submitted] == [False]
 
 
 async def test_generate_new_report_starts(env: Env) -> None:
@@ -478,7 +493,7 @@ async def test_generate_new_report_starts(env: Env) -> None:
     assert result["run_id"] == 42
     assert result["note"]
     assert env.confirm.questions == []
-    assert env.claim.calls == [("mbr", SEP)]
+    assert env.claim.calls == [("mbr", SEP, False)]
     assert [r.run_id for r in env.jobs.submitted] == [42]
 
 

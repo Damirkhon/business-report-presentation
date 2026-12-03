@@ -44,8 +44,12 @@ class JobRunner:
         """Runs submitted and not yet finished (running or waiting for a slot)."""
         return len(self._tasks)
 
-    def submit(self, run: pipeline.Run) -> None:
-        task = asyncio.create_task(self._run(run), name=f"report-run-{run.run_id}")
+    def submit(self, run: pipeline.Run, notify: Notify | None = None) -> None:
+        """Start `run` in the background. `notify` overrides the runner's for this run only
+        (Slack: report back to the thread that asked)."""
+        task = asyncio.create_task(
+            self._run(run, notify or self._notify), name=f"report-run-{run.run_id}"
+        )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -54,7 +58,7 @@ class JobRunner:
         while self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
 
-    async def _run(self, run: pipeline.Run) -> None:
+    async def _run(self, run: pipeline.Run, notify: Notify) -> None:
         # Cancellation (only at shutdown) is not caught: a queued run never starts (its row
         # stays `running` until stale cleanup); a started run's thread can't be stopped, keeps
         # going and records its outcome via execute_run, but sends no notification, and its
@@ -73,6 +77,6 @@ class JobRunner:
             else:
                 text = f"✅ {_label(run)} is ready: {deck_url(deck_id)}"
         try:
-            await self._notify(text)
+            await notify(text)
         except Exception:  # a broken notifier must not kill the task or hide other runs
             log.exception("could not deliver notification for run %s: %s", run.run_id, text)

@@ -175,6 +175,39 @@ async def test_broken_notifier_does_not_escape_and_later_runs_notify(
     assert deck_url("deck-2") in delivered[0]
 
 
+# --- Slack AC-2.1: per-run notification ------------------------------------------------
+
+
+async def test_per_run_notify_goes_only_to_its_own_run(stub_execute: Callable[..., None]) -> None:
+    stub_execute(lambda run: f"deck-{run.run_id}")
+    default, thread_a, thread_b = Recorder(), Recorder(), Recorder()
+    runner = JobRunner(default, max_concurrent=2)
+
+    runner.submit(make_run(1), thread_a)
+    runner.submit(make_run(2), notify=thread_b)
+    runner.submit(make_run(3))
+    await asyncio.wait_for(runner.wait(), TIMEOUT)
+
+    assert len(thread_a.texts) == 1 and deck_url("deck-1") in thread_a.texts[0]
+    assert len(thread_b.texts) == 1 and deck_url("deck-2") in thread_b.texts[0]
+    assert len(default.texts) == 1 and deck_url("deck-3") in default.texts[0]
+
+
+async def test_per_run_notify_also_gets_failures(stub_execute: Callable[..., None]) -> None:
+    def fake(run: pipeline.Run) -> str:
+        raise RuntimeError("bq down")
+
+    stub_execute(fake)
+    default, thread = Recorder(), Recorder()
+    runner = JobRunner(default)
+    runner.submit(make_run(5), thread)
+    await asyncio.wait_for(runner.wait(), TIMEOUT)
+
+    assert default.texts == []
+    assert len(thread.texts) == 1
+    assert "RuntimeError: bq down" in thread.texts[0] and "run 5" in thread.texts[0]
+
+
 # --- AC-4.2: concurrency and responsiveness --------------------------------------------
 
 

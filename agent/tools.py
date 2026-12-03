@@ -6,6 +6,7 @@ All DB and pipeline calls are blocking, so they run in a worker thread (CLAUDE.m
 """
 
 import asyncio
+import functools
 import inspect
 import logging
 from collections.abc import Awaitable, Callable
@@ -170,7 +171,11 @@ async def generate_report(
                 "note": "The user chose to keep the existing deck; nothing was generated.",
             }
 
-    run = await asyncio.to_thread(pipeline.claim_run, key, m)  # "already running" raises
+    # replace=regenerate: a plain request never trashes a deck, even one that appears while
+    # this run is working (another user's run); a known deck was confirmed above (D5).
+    run = await asyncio.to_thread(
+        functools.partial(pipeline.claim_run, key, m, replace=regenerate)
+    )  # "already running" raises
     ctx.jobs.submit(run)
     return {
         **base,

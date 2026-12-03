@@ -98,12 +98,16 @@ class EvalWorld:
             return self._rows()[:limit]
         raise AssertionError(f"eval world: unexpected db call {fn!r}")
 
-    def _claim(self, key: str, month: date) -> pipeline.Run:
+    def _claim(self, key: str, month: date, *, replace: bool = True) -> pipeline.Run:
         m = _month(month)
         if self.case.world.is_running(key, m):
             raise RuntimeError(f"A {key} report for {m} is already running")
         return pipeline.Run(
-            run_id=100 + len(self.submitted), report_key=key, month=month, template_id="eval"
+            run_id=100 + len(self.submitted),
+            report_key=key,
+            month=month,
+            template_id="eval",
+            replace=replace,
         )
 
     # --- recording ---------------------------------------------------------------------

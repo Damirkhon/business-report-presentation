@@ -32,12 +32,16 @@ Decisions made for this spec:
 - `execute_run` passes it to `create_deck(..., replace=run.replace)`. With `replace=False`,
   `slides.create_deck` raises `DeckExists` if the month already has an untrashed deck of that
   type, instead of trashing it. The run is then recorded as `failed` with a clear message.
-- `generate_report` claims with `replace=True` only after the harness confirmation said yes.
-  Otherwise it claims with `replace=False`.
+- `generate_report` claims with `replace=regenerate`. When a deck is known to exist,
+  `regenerate=true` already requires the harness's confirmation (D5). So a plain request can
+  never trash a deck, not even one that appears while it runs. Decided in task 1: "replace
+  only after a yes" would block a month forever if an orphan deck from a failed run exists.
+  There is no successful run on record, so regenerating asks nothing and can't confirm.
   - **AC-1.1** With `replace=False` and an existing deck, `create_deck` trashes nothing and
     raises `DeckExists` (unit test with a fake Drive session).
-  - **AC-1.2** `generate_report` without a confirmed regenerate claims with `replace=False`.
-    A confirmed regenerate claims with `replace=True`.
+  - **AC-1.2** `generate_report` with `regenerate=false` claims with `replace=False`.
+    `regenerate=true` claims with `replace=True`, after a yes if a deck is on record.
+    Declined → no claim.
   - **AC-1.3** `run_report` / `main.py` behaviour is unchanged.
 
 **FR-2 Per-run notification** (`agent/jobs.py`)

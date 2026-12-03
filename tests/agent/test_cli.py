@@ -295,7 +295,7 @@ async def test_main_with_scripted_llm_that_always_raises() -> None:
 class Stubs:
     def __init__(self) -> None:
         self.existing: dict[str, Any] | None = None  # what db.latest_succeeded returns
-        self.claims: list[tuple[str, date]] = []
+        self.claims: list[tuple[str, date, bool]] = []  # (key, month, replace)
         self.executed: list[pipeline.Run] = []
         self.release = threading.Event()
         self.release.set()  # execute_run returns at once unless a test clears it
@@ -309,9 +309,11 @@ def stubs(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stubs]:
         assert fn is db.latest_succeeded, f"unexpected DB read {fn!r}"
         return s.existing
 
-    def fake_claim(key: str, month: date) -> pipeline.Run:
-        s.claims.append((key, month))
-        return pipeline.Run(run_id=41, report_key=key, month=month, template_id="tmpl-1")
+    def fake_claim(key: str, month: date, *, replace: bool = True) -> pipeline.Run:
+        s.claims.append((key, month, replace))
+        return pipeline.Run(
+            run_id=41, report_key=key, month=month, template_id="tmpl-1", replace=replace
+        )
 
     def fake_execute(run: pipeline.Run) -> str:
         if not s.release.wait(TIMEOUT):
@@ -352,7 +354,7 @@ async def test_generate_flow_posts_deck_link(stubs: Stubs) -> None:
             "note": "Takes about a minute; the deck link is posted when it is ready.",
         }
     ]
-    assert stubs.claims == [("mbr", SEP)]
+    assert stubs.claims == [("mbr", SEP, False)]  # a plain request never replaces a deck
     assert [r.run_id for r in stubs.executed] == [41]
     assert output.count(READY) == 1
     assert output.index(READY) < output.index("bye")
@@ -441,7 +443,8 @@ async def test_regenerate_asks_and_yes_starts_a_run(stubs: Stubs) -> None:
         "Generate a new one and move the old deck to the trash? [y/N] "
     )
     assert question in output
-    assert stubs.claims == [("mbr", SEP)]
+    assert stubs.claims == [("mbr", SEP, True)]
+    assert [r.replace for r in stubs.executed] == [True]
     assert tool_results(llm)[0]["status"] == "started"
     assert READY in output
     assert llm.calls == 2  # "y" answered the harness, not the model
