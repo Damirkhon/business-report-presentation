@@ -504,6 +504,7 @@ def test_system_prompt() -> None:
     assert "Business Review (report_type mbr)" in prompt
     assert ".." not in prompt
     assert "ask which month" in prompt
+    assert '"December 2026" is 2026-12' in prompt  # a year the user gives is kept (Phase 4)
     assert "regenerate=true straight away" in prompt
 
 
