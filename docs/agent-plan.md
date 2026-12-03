@@ -245,6 +245,11 @@ times, return rate) with its own template and `OPS_TEMPLATE_ID`. No changes to
 for its calculations and placeholders; eval cases like "how are deliveries doing in
 October?" → `ops`, "how did October go?" → `mbr`.
 
+Evals first (from the Phase 3 review): with two types the prompt says "ask which one" when
+no type is named, so many eval phrasings ("make a report for December") become ambiguous.
+Make every phrasing name a type, add an `ambiguous-type` case that expects `asks`, key
+`world.decks` / `world.running` by type in `evals/world.py`, then re-baseline.
+
 ### Phase 5 — Slack (`feature/p5-slack`, SPEC first)
 1. Free Slack workspace; app with Socket Mode, scopes `app_mentions:read`, `chat:write`,
    `channels:history`. `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` in `.env`.
@@ -258,11 +263,6 @@ October?" → `ops`, "how did October go?" → `mbr`.
    TTL (lost on restart — documented).
 6. Tests: handler logic with a fake Slack client (dedup, mention stripping, thread keys,
    button → future resolution).
-
-Evals first (from the Phase 3 review): with two types the prompt says "ask which one" when
-no type is named, so many eval phrasings ("make a report for December") become ambiguous.
-Make every phrasing name a type, add an `ambiguous-type` case that expects `asks`, key
-`world.decks` / `world.running` by type in `evals/world.py`, then re-baseline.
 
 **Done when:** a mention in a channel gets an immediate acknowledgement and, a minute
 later, the deck link in the same thread; two users asking at once both get correct answers.
