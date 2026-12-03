@@ -8,7 +8,9 @@ fake LLM, but it can't say how well `qwen3.5:4b` picks tools, arguments and word
 run found three behaviour gaps:
 - "make me a report" picks the latest month instead of asking which one;
 - after "started", the agent offers to "check again", which it can't do on its own;
-- "redo September" skipped the "exists" step and went straight to `regenerate=true`.
+- "redo September" skipped the "exists" step and went straight to `regenerate=true`. That is
+  accepted: the user asked to redo it, and the harness asks `[y/N]` (D5). The `redo` case
+  expects it.
 
 This feature adds **evals**: real model, real loop (`agent.loop.run_agent`) and real tool
 validation (`agent.tools.execute_tool`), with a fake world behind the tools, so no DB,
@@ -65,6 +67,8 @@ Decisions made for this spec:
   - `confirm` scripted from the case;
   - `today` fixed at **2026-12-02**, so expected months never move.
 - Tool validation stays real: `parse_month`, enum checks and error mapping all run unchanged.
+- `evals/__init__.py` installs a stand-in `bq` module (as `tests/conftest.py` does), because
+  `bq.py` creates a BigQuery client at import time.
 - It records every tool call (name, arguments, error) and every tool result, for grading.
 - `already running` is a `claim_run` that raises like the real one.
 - **AC-2.1** An eval run makes no network calls except to the model, and creates no DB rows
@@ -78,7 +82,8 @@ Decisions made for this spec:
     true` requires it to be the first call.
   - `no_call`: tool names that must not be called.
   - `max_calls`: per tool name.
-  - `asks = true`: the reply ends a sentence with `?` and no `generate_report` was called.
+  - `asks = true`: the reply asks (a `?`, or a request such as "please specify the month")
+    and no `generate_report` was called.
   - `reply_has` / `reply_lacks`: regexes, case-insensitive.
 - Always checked, for every case:
   - every URL in the reply appeared in a tool result (no invented links);
@@ -120,7 +125,7 @@ less; `--case` and `--n 1` give a quick loop.
 - **Interfaces:**
   - `evals.cases.load(path) -> list[Case]`
   - `evals.world.World(case)` gives `.ctx`, `.calls`, `.results` and a patch context manager
-  - `evals.grade.grade(case, transcript) -> Verdict(passed, reasons)`
+  - `evals.grade.grade(expect, transcript) -> Verdict(passed, reasons)`
   - `evals.run.main(argv)`
   - The runner uses `run_agent(..., on_tool_call=...)` and `OpenAICompatLLM(model=...,
     base_url=...)` as they are.
