@@ -21,7 +21,6 @@ from evals.cases import Case
 from evals.grade import RecordedCall, Transcript
 
 TODAY = date(2026, 12, 2)  # fixed, so expected months never move
-REPORT_TYPE = "mbr"
 _STARTED = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 _FINISHED = datetime(2026, 12, 1, 9, 1, tzinfo=UTC)
 
@@ -33,8 +32,8 @@ def _forbidden(name: str) -> Callable[..., Any]:
     return boom
 
 
-def deck_id(month: str) -> str:
-    return f"eval-deck-{month}"
+def deck_id(report_type: str, month: str) -> str:
+    return f"eval-deck-{report_type}-{month}"
 
 
 def _month(d: date) -> str:
@@ -61,37 +60,39 @@ class EvalWorld:
 
     # --- the DB, as `agent.tools._query` sees it -----------------------------------------
 
-    def _row(self, month: str, status: str, run_id: int) -> dict[str, Any]:
+    def _row(self, report_type: str, month: str, status: str, run_id: int) -> dict[str, Any]:
         done = status == "succeeded"
         return {
             "id": run_id,
-            "report_type": REPORT_TYPE,
+            "report_type": report_type,
             "month": date.fromisoformat(f"{month}-01"),
             "status": status,
             "step": None if done else "insights",
-            "deck_id": deck_id(month) if done else None,
+            "deck_id": deck_id(report_type, month) if done else None,
             "error": None,
             "started_at": _STARTED,
             "finished_at": _FINISHED if done else None,
         }
 
     def _rows(self) -> list[dict[str, Any]]:
-        running = [self._row(m, "running", i) for i, m in enumerate(self.case.world.running, 1)]
-        decks = [self._row(m, "succeeded", i) for i, m in enumerate(self.case.world.decks, 50)]
-        return running + decks
+        world = self.case.world
+        running = [(t, m, "running") for t, ms in world.running.items() for m in ms]
+        decks = [(t, m, "succeeded") for t, ms in world.decks.items() for m in ms]
+        # Running rows first: they are newer.
+        return [self._row(t, m, st, i) for i, (t, m, st) in enumerate(running + decks, 1)]
 
     def _query(self, fn: Callable[..., Any], *args: Any) -> Any:
         if fn is db.latest_succeeded:
             key, month = args
             m = _month(month)
-            if key == REPORT_TYPE and m in self.case.world.decks:
-                return {"id": 50, "deck_id": deck_id(m), "finished_at": _FINISHED}
+            if self.case.world.has_deck(key, m):
+                return {"id": 50, "deck_id": deck_id(key, m), "finished_at": _FINISHED}
             return None
         if fn is db.latest_run:
             key, month = args
             m = _month(month)
             rows = [r for r in self._rows() if r["report_type"] == key and _month(r["month"]) == m]
-            return rows[0] if rows else None  # running rows come first: they are newer
+            return rows[0] if rows else None
         if fn is db.recent_runs:
             (limit,) = args
             return self._rows()[:limit]
@@ -99,7 +100,7 @@ class EvalWorld:
 
     def _claim(self, key: str, month: date) -> pipeline.Run:
         m = _month(month)
-        if m in self.case.world.running:
+        if self.case.world.is_running(key, m):
             raise RuntimeError(f"A {key} report for {m} is already running")
         return pipeline.Run(
             run_id=100 + len(self.submitted), report_key=key, month=month, template_id="eval"

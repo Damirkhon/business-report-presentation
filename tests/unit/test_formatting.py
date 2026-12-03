@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from formatting import money, pct, percent, share
+from formatting import days, days_change, money, pct, percent, pp, share
 
 
 @pytest.mark.parametrize(
@@ -81,3 +81,79 @@ def test_percent(value: Decimal, expected: str) -> None:
 )
 def test_share_rounds_half_up(part: Decimal, total: Decimal, expected: str) -> None:
     assert share(part, total) == expected
+
+
+# --- AC-2.1: days, days_change, pp ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("2.1"), "2.1 days"),
+        (Decimal("2.05"), "2.1 days"),  # half-up; half-even would give 2.0
+        (Decimal("2.15"), "2.2 days"),
+        (Decimal("2.04"), "2.0 days"),
+        (Decimal(2), "2.0 days"),  # integers get one decimal
+        (Decimal(0), "0.0 days"),
+        (Decimal("0.04"), "0.0 days"),
+        (Decimal("13.95"), "14.0 days"),
+    ],
+)
+def test_days(value: Decimal, expected: str) -> None:
+    assert days(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("0.3"), "+0.3 days"),
+        (Decimal("-1.0"), "-1.0 days"),
+        (Decimal("2.05"), "+2.1 days"),  # half-up
+        (Decimal("-2.05"), "-2.1 days"),  # half-up rounds away from zero
+        (Decimal("0.25"), "+0.3 days"),
+        (Decimal(2), "+2.0 days"),
+        (Decimal(-2), "-2.0 days"),
+        (Decimal(0), "+0.0 days"),
+        (Decimal("-0"), "+0.0 days"),  # negative zero
+        (Decimal("-0.04"), "+0.0 days"),  # rounds to zero: never "-0.0"
+        (Decimal("0.04"), "+0.0 days"),
+        (Decimal("-0.05"), "-0.1 days"),  # half-up away from zero is not zero
+        (None, "n/a"),
+    ],
+)
+def test_days_change(value: Decimal | None, expected: str) -> None:
+    assert days_change(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("0.4"), "+0.4 pp"),
+        (Decimal("-1.2"), "-1.2 pp"),
+        (Decimal("2.05"), "+2.1 pp"),  # half-up
+        (Decimal("-2.05"), "-2.1 pp"),
+        (Decimal(3), "+3.0 pp"),
+        (Decimal(0), "+0.0 pp"),
+        (Decimal("-0.0"), "+0.0 pp"),  # negative zero
+        (Decimal("-0.049"), "+0.0 pp"),  # rounds to zero: never "-0.0"
+        (None, "n/a"),
+    ],
+)
+def test_pp(value: Decimal | None, expected: str) -> None:
+    assert pp(value) == expected
+    assert "%" not in pp(value)  # a rate change is points, never relative "%"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("-0"), "+0.0%"),
+        (Decimal("-0.04"), "+0.0%"),  # was "-0.0%" before the shared sign helper
+        (Decimal("-0.05"), "-0.1%"),
+        (Decimal("2.05"), "+2.1%"),
+        (Decimal("-2.05"), "-2.1%"),
+        (Decimal(2), "+2.0%"),
+    ],
+)
+def test_pct_sign_and_negative_zero(value: Decimal, expected: str) -> None:
+    assert pct(value) == expected

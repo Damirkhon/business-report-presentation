@@ -503,9 +503,21 @@ def test_system_prompt() -> None:
     # Report types come from the registry (D10); rules added after the Phase 3 baseline eval.
     assert "Business Review (report_type mbr)" in prompt
     assert ".." not in prompt
-    assert "use Business Review" in prompt  # only one type: it's the default
     assert "ask which month" in prompt
+    assert '"December 2026" is 2026-12' in prompt  # a year the user gives is kept (Phase 4)
     assert "regenerate=true straight away" in prompt
+
+
+def test_system_prompt_uses_the_only_type_as_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    import reports
+
+    only_mbr = {"mbr": reports.REPORTS["mbr"]}
+    monkeypatch.setattr(reports, "REPORTS", only_mbr)
+    monkeypatch.setattr("agent.loop.REPORTS", only_mbr)
+
+    prompt = system_prompt(date(2026, 12, 2))
+
+    assert "did not name a report type, use Business Review" in prompt
 
 
 def test_system_prompt_asks_for_the_type_when_several_exist(
@@ -513,12 +525,12 @@ def test_system_prompt_asks_for_the_type_when_several_exist(
 ) -> None:
     import reports
 
-    second = types.SimpleNamespace(key="ops", title="Ops Review", description="Ops.")
-    monkeypatch.setitem(reports.REPORTS, "ops", second)
+    second = types.SimpleNamespace(key="zzz", title="Zzz Review", description="Zzz.")
+    monkeypatch.setitem(reports.REPORTS, "zzz", second)
 
     prompt = system_prompt(date(2026, 12, 2))
 
-    assert "Ops Review (report_type ops): Ops" in prompt
+    assert "Zzz Review (report_type zzz): Zzz" in prompt
     assert "did not name a report type, ask which one" in prompt
 
 

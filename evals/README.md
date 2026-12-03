@@ -63,6 +63,24 @@ results file says `+dirty`.
 
 The ship decision didn't change.
 
+### Phase 4: two report types
+
+Each phrasing now names its type. The phase adds 8 `ops` cases and `call_any`: 24 cases, 53
+phrasings × 3 runs = 159 runs. The grader is the same as above, plus `call_any`.
+
+| date | registered | prompt | overall | not at 100% |
+|---|---|---|---|---|
+| 2026-12-03 | `mbr` | Phase 3 (`09dab3a`) | 108/114 = 95% · 4.7 min | `future-month` 67%: "make a business review for December 2026" looks up **2025-12**, then explains correctly. `missing-month` 67% |
+| 2026-12-03 | `mbr`, `ops` | unchanged (`4e3f20d`) | 147/159 = 92% · 7.2 min | `future-month` 67%: now **starts** December 2025. `ambiguous-type` 0%: "make a report for August" always picks the Business Review. `missing-month` 67% |
+| 2026-12-03 | `mbr`, `ops` | + "keep a year the user gives" + firmer "ask which type" (`4e3f20d+dirty`) | 150/159 = 94% · 6.0 min | `future-month` 100%; `ambiguous-type` still 0% |
+| 2026-12-03 | **`mbr`, `ops`** | **+ "keep a year the user gives" only (`4e3f20d+dirty`, committed as `e0c4d14`)** | **150/159 = 94% · 5.8 min** | `ambiguous-type` 0%, `missing-month` 67% |
+
+All rows were re-graded after the Phase 4 code review, with the cases at `5d38b21` (
+`future-month` forbids 2025-12 lookups; the `mbr` cases pin `report_type`). The baseline row
+grades `list-types` as it was before `ops` existed, since the case now also expects
+"operations". **Earlier numbers:** the baseline was first reported as 111/114 = 97%. That
+grade counted the three 2025-12 lookups as passes because the reply text was right.
+
 ### What moved the numbers
 
 - **Facts in the prompt beat tool calls (D10 again).** Listing the report types from the
@@ -94,3 +112,16 @@ The ship decision didn't change.
 - **Check the grader as hard as the model.** The first grader let through answers that sounded
   right but did the wrong thing. Reading the saved transcripts of *passing* runs found them, not
   only the failing ones.
+- **A second type made an existing bug worse, not new.** Registering `ops` needed no edit to
+  `agent/`; the prompt lists the types from the registry. 4b already applied the month table
+  when a year was given ("December 2026" → 2025-12): with one type it only *looked up*
+  2025-12, which the first grader missed. With two types it *started* the wrong report. One
+  sentence fixed it (67% → 100%), at the user's call. Under the strict grade, `future-month`
+  lost no runs, so the ship rule shouldn't have tripped. It tripped only because the baseline
+  was graded too leniently. Lesson again: read the transcripts of passing runs.
+- **"Ask which one" doesn't work on 4b.** Neither the plain nor a firmer wording made it ask
+  which report to make; it always picks the Business Review. Asking for the month (56–67%) and
+  for the type (0%) are this model's weakest skill. If it matters, enforce it in code. For
+  example, `generate_report` could require a `user_named_type` flag, or the harness could ask.
+- **Topics map to types well.** "How are deliveries doing?" picks `ops` and "how were sales?"
+  picks `mbr` every time (100%), from the registry descriptions alone.

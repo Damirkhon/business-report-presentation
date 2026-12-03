@@ -305,3 +305,33 @@ def test_a_world_error_fails_the_run() -> None:
 
     assert not verdict.passed
     assert "a bug in evals/world.py" in verdict.reasons[0]
+
+
+# --- call_any: several fair routes (Phase 4) --------------------------------------------
+
+ANY = Expect(
+    call_any=(
+        CallSpec("get_report_status", {"report_type": "ops"}),
+        CallSpec("generate_report", {"report_type": "ops"}),
+    )
+)
+
+
+@pytest.mark.parametrize("name", ["get_report_status", "generate_report"])
+def test_call_any_passes_on_either_route(name: str) -> None:
+    transcript = t(call(name, {"report_type": "ops", "month": "2026-07"}), results=[{}])
+    assert passes(ANY, transcript)
+
+
+def test_call_any_fails_on_the_wrong_type_or_a_rejected_call() -> None:
+    wrong = t(call("get_report_status", {"report_type": "mbr"}), results=[{}])
+    rejected = t(call("generate_report", {"report_type": "ops"}), results=[{"error": "x"}])
+
+    assert (
+        grade(ANY, wrong)
+        .reasons[0]
+        .startswith(
+            "expected get_report_status(report_type='ops') or generate_report(report_type='ops')"
+        )
+    )
+    assert not passes(ANY, rejected)

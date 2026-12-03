@@ -76,6 +76,8 @@ def system_prompt(today: date) -> str:
     if len(REPORTS) == 1:
         unnamed = f"use {next(iter(REPORTS.values())).title}"
     else:
+        # qwen3.5:4b ignores this and picks the first type (Phase 4 evals: 0/6, also with
+        # firmer wording). Kept as the intended behaviour; see evals/README.md.
         unnamed = "ask which one"
     return f"""You are slider-agent. You create business report decks in Google Slides.
 Today is {today:%Y-%m-%d}. Reports exist only for complete months from {FIRST_MONTH:%Y-%m} \
@@ -85,7 +87,9 @@ Report types (the only ones that exist): {types}.
 
 Rules:
 - Use tools to act and to check facts. Never invent links, statuses, numbers or report types.
-- A month named without a year means exactly this month (copy it): {table}.
+- A month named without a year means exactly this month (copy it): {table}. If the user \
+gives a year, keep that year exactly ("December 2026" is 2026-12), even if the month isn't \
+available.
 - "Last month" means {latest:%Y-%m}.
 - If the user did not name a month (e.g. "make me a report"), call no tool: ask which month. \
 Never choose a month for the user.

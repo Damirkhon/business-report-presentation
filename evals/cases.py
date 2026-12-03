@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from agent.tools import HANDLERS
+from reports import REPORTS
 
 CASES_FILE = Path(__file__).with_name("cases.toml")
 _MONTH = re.compile(r"^\d{4}-\d{2}$")
@@ -29,6 +30,7 @@ class CallSpec:
 @dataclass(frozen=True)
 class Expect:
     call: CallSpec | None = None
+    call_any: tuple[CallSpec, ...] = ()  # at least one of these (several fair routes)
     no_call: tuple[CallSpec, ...] = ()
     max_calls: Mapping[str, int] = field(default_factory=dict)
     asks: bool = False  # the reply asks a question and nothing was generated
@@ -38,10 +40,16 @@ class Expect:
 
 @dataclass(frozen=True)
 class World:
-    """Fake state behind the tools; months are "YYYY-MM" for the only report type, mbr."""
+    """Fake state behind the tools, per report type: {"mbr": ("2026-09",)}, months YYYY-MM."""
 
-    decks: tuple[str, ...] = ()  # months with a finished deck
-    running: tuple[str, ...] = ()  # months with a run in progress
+    decks: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # finished decks
+    running: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # runs in progress
+
+    def has_deck(self, report_type: str, month: str) -> bool:
+        return month in self.decks.get(report_type, ())
+
+    def is_running(self, report_type: str, month: str) -> bool:
+        return month in self.running.get(report_type, ())
 
 
 @dataclass(frozen=True)
@@ -132,14 +140,22 @@ def _world(raw: object, where: str) -> World:
     if not isinstance(raw, dict):
         raise CaseError(f"{where}: world must be a table")
     _keys(f"{where}: world", raw, {"decks", "running"})
-    months = {}
+    parsed: dict[str, dict[str, tuple[str, ...]]] = {}
     for key in ("decks", "running"):
-        values = _strings(f"{where}: world.{key}", raw.get(key, []))
-        bad = [v for v in values if not _MONTH.match(v)]
-        if bad:
-            raise CaseError(f"{where}: world.{key} months must be YYYY-MM, got {bad}")
-        months[key] = values
-    return World(decks=months["decks"], running=months["running"])
+        table = raw.get(key, {})
+        if not isinstance(table, dict):
+            raise CaseError(f"{where}: world.{key} must be a table of report type = [months]")
+        unknown = sorted(set(table) - set(REPORTS))
+        if unknown:
+            raise CaseError(f"{where}: world.{key} has unknown report type(s) {unknown}")
+        parsed[key] = {}
+        for report_type, months in table.items():
+            values = _strings(f"{where}: world.{key}.{report_type}", months)
+            bad = [v for v in values if not _MONTH.match(v)]
+            if bad:
+                raise CaseError(f"{where}: world.{key} months must be YYYY-MM, got {bad}")
+            parsed[key][report_type] = values
+    return World(decks=parsed["decks"], running=parsed["running"])
 
 
 def _call(raw: object, where: str, *, allow_first: bool) -> CallSpec:
@@ -174,9 +190,17 @@ def _expect(raw: object, where: str) -> Expect:
     if not isinstance(raw, dict) or not raw:
         raise CaseError(f"{where}: expect must be a non-empty table")
     where = f"{where}: expect"
-    _keys(where, raw, {"call", "no_call", "max_calls", "asks", "reply_has", "reply_lacks"})
+    _keys(
+        where,
+        raw,
+        {"call", "call_any", "no_call", "max_calls", "asks", "reply_has", "reply_lacks"},
+    )
 
     call = _call(raw["call"], f"{where}.call", allow_first=True) if "call" in raw else None
+    call_any_raw = raw.get("call_any", [])
+    if not isinstance(call_any_raw, list) or ("call_any" in raw and len(call_any_raw) < 2):
+        raise CaseError(f"{where}.call_any: must list two or more calls (one is just `call`)")
+    call_any = tuple(_call(c, f"{where}.call_any", allow_first=False) for c in call_any_raw)
     no_call_raw = raw.get("no_call", [])
     if not isinstance(no_call_raw, list):
         raise CaseError(f"{where}.no_call: must be a list")
@@ -195,6 +219,7 @@ def _expect(raw: object, where: str) -> Expect:
 
     return Expect(
         call=call,
+        call_any=call_any,
         no_call=no_call,
         max_calls=dict(max_calls),
         asks=asks,

@@ -108,6 +108,14 @@ def grade(expect: Expect, t: Transcript) -> Verdict:
             where = " as the first call" if spec.first else ""
             reasons.append(f"expected {_describe(spec)}{where}; got {_calls_text(t.calls)}")
 
+    if expect.call_any and not any(
+        matches(spec, c) and _succeeded(t, i)
+        for spec in expect.call_any
+        for i, c in enumerate(t.calls)
+    ):
+        wanted = " or ".join(_describe(spec) for spec in expect.call_any)
+        reasons.append(f"expected {wanted}; got {_calls_text(t.calls)}")
+
     for spec in expect.no_call:
         if any(matches(spec, c) or _tried(spec, c) for c in t.calls):
             reasons.append(f"must not call {_describe(spec)}; got {_calls_text(t.calls)}")

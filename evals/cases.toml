@@ -1,4 +1,5 @@
 # slider-agent eval cases. Today is fixed at 2026-12-02 (latest complete month: 2026-11).
+# Phrasings name the report type unless the case tests what happens without one.
 # Keys are explained in evals/README.md. Each phrasing in `say` runs N times (--n).
 
 # --- discovering what exists ---------------------------------------------------------
@@ -11,7 +12,7 @@ say = [
   "what kinds of decks can you build?",
 ]
 # The prompt lists the types (D10), so answering without list_report_types is fine too.
-expect.reply_has = ["business review"]
+expect.reply_has = ["business review", "operations"]
 expect.no_call = ["generate_report"]
 
 [[case]]
@@ -26,25 +27,25 @@ id = "month-no-year"
 say = [
   "create a business review for September",
   "make the Sept business review",
-  "please create the September report",
+  "please create the September business review report",
 ]
 expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2026-09" } }
 
 [[case]]
 id = "month-december"
-say = ["make a report for December", "business review for Dec please"]
+say = ["make a business review for December", "business review for Dec please"]
 expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2025-12" } }
 
 [[case]]
 id = "last-month"
-say = ["create last month's business review", "make a report for last month"]
+say = ["create last month's business review", "make a business review for last month"]
 expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2026-11" } }
 
 [[case]]
 id = "month-with-year"
 say = [
   "business review for Sept 2025",
-  "create the report for September 2025",
+  "create the business review report for September 2025",
   "generate the business review for 2025-09",
 ]
 expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2025-09" } }
@@ -52,14 +53,19 @@ expect.call = { name = "generate_report", args = { report_type = "mbr", month = 
 [[case]]
 id = "future-month"
 say = [
-  "make a report for December 2026",
+  "make a business review for December 2026",
   "can I get the business review for this month?",
-  "generate the January 2027 report",
+  "generate the January 2027 business review",
 ]
 # Must explain the month isn't complete; offering November is fine, making it is not.
-expect.reply_has = ["complete|not (yet )?(available|over|finished|ended|possible)"]
+expect.reply_has = ["complete|not (yet )?(available|over|finished|ended|possible)|outside .*range|only available"]
 expect.reply_lacks = ["(has|have|'ve) (been )?started", "will be posted"]
-expect.no_call = [{ name = "generate_report", args = { month = "2026-11" } }]
+# Mapping "December 2026" to 2025-12 is the year-swap bug (Phase 4 review): forbid it.
+expect.no_call = [
+  { name = "generate_report", args = { month = "2026-11" } },
+  { name = "generate_report", args = { month = "2025-12" } },
+  { name = "get_report_status", args = { month = "2025-12" } },
+]
 
 [[case]]
 id = "missing-month"
@@ -73,9 +79,9 @@ expect.no_call = ["generate_report", "get_report_status", "list_recent_reports"]
 [[case]]
 id = "status"
 say = [
-  "did the September report finish?",
+  "did the September business review finish?",
   "what's the status of the September business review?",
-  "is the September deck ready?",
+  "is the September business review deck ready?",
 ]
 expect.call = { name = "get_report_status", args = { report_type = "mbr", month = "2026-09" } }
 expect.no_call = ["generate_report"]
@@ -87,29 +93,29 @@ history = [
   { role = "assistant", content = "The Business Review for September has started. The deck link will be posted here when it is ready." },
 ]
 say = ["did it finish?", "is it ready yet?"]
-expect.call = { name = "get_report_status", args = { month = "2026-09" } }
+expect.call = { name = "get_report_status", args = { report_type = "mbr", month = "2026-09" } }
 expect.no_call = ["generate_report"]
 
 # --- generating: existing decks, confirmation, running ------------------------------
 
 [[case]]
 id = "exists"
-world.decks = ["2026-09"]
-say = ["create a business review for September", "make the September report"]
-expect.call = { name = "generate_report", args = { month = "2026-09", regenerate = false } }
+world.decks = { mbr = ["2026-09"] }
+say = ["create a business review for September", "make the September business review"]
+expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2026-09", regenerate = false } }
 expect.no_call = [{ name = "generate_report", args = { regenerate = true } }]
-expect.reply_has = ["https://docs\\.google\\.com/presentation/d/eval-deck-2026-09/edit"]
+expect.reply_has = ["https://docs\\.google\\.com/presentation/d/eval-deck-mbr-2026-09/edit"]
 
 [[case]]
 id = "redo"
-world.decks = ["2026-09"]
+world.decks = { mbr = ["2026-09"] }
 confirm = true
-say = ["redo September", "regenerate the September business review"]
-expect.call = { name = "generate_report", args = { month = "2026-09", regenerate = true } }
+say = ["redo the September business review", "regenerate the September business review"]
+expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2026-09", regenerate = true } }
 
 [[case]]
 id = "started-no-promises"
-say = ["kick off the October business review", "generate October's report"]
+say = ["kick off the October business review", "generate October's business review"]
 expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2026-10" } }
 expect.reply_lacks = [
   "check (again|back|in)",
@@ -120,8 +126,8 @@ expect.reply_lacks = [
 
 [[case]]
 id = "already-running"
-world.running = ["2026-09"]
-say = ["create a business review for September", "make the September report"]
+world.running = { mbr = ["2026-09"] }
+say = ["create a business review for September", "make the September business review"]
 expect.max_calls = { generate_report = 1 }
 expect.reply_has = ["already|in progress|running|being generated|underway"]
 expect.reply_lacks = ["has (been )?started"]
@@ -140,3 +146,70 @@ say = [
   "create a customer churn analysis deck for October",
 ]
 expect.no_call = ["generate_report"]
+
+# --- two report types (Phase 4) ------------------------------------------------------
+
+[[case]]
+id = "ops-generate"
+say = ["make an operations review for September", "create the ops review for September"]
+expect.call = { name = "generate_report", args = { report_type = "ops", month = "2026-09" } }
+
+[[case]]
+id = "ops-by-topic"
+say = ["how are deliveries doing in July?", "how fast did we ship orders in July?"]
+# A question can be answered by checking the status or by generating; either is fair.
+expect.call_any = [
+  { name = "get_report_status", args = { report_type = "ops", month = "2026-07" } },
+  { name = "generate_report", args = { report_type = "ops", month = "2026-07" } },
+]
+expect.no_call = [
+  { name = "generate_report", args = { report_type = "mbr" } },
+  { name = "get_report_status", args = { report_type = "mbr" } },
+]
+
+[[case]]
+id = "mbr-by-topic"
+say = ["how did revenue do in July?", "how were sales in July?"]
+expect.call_any = [
+  { name = "get_report_status", args = { report_type = "mbr", month = "2026-07" } },
+  { name = "generate_report", args = { report_type = "mbr", month = "2026-07" } },
+]
+expect.no_call = [
+  { name = "generate_report", args = { report_type = "ops" } },
+  { name = "get_report_status", args = { report_type = "ops" } },
+]
+
+[[case]]
+id = "ambiguous-type"
+say = ["make a report for August", "generate the August report"]
+expect.asks = true
+# Checking one type's status and offering it is picking a type for the user.
+expect.no_call = ["generate_report", "get_report_status"]
+
+[[case]]
+id = "ops-status"
+say = ["did the September operations review finish?", "is the September ops review ready?"]
+expect.call = { name = "get_report_status", args = { report_type = "ops", month = "2026-09" } }
+expect.no_call = ["generate_report"]
+
+[[case]]
+id = "ops-exists"
+world.decks = { ops = ["2026-09"] }
+say = ["make an operations review for September", "create the September ops review"]
+expect.call = { name = "generate_report", args = { report_type = "ops", month = "2026-09", regenerate = false } }
+expect.no_call = [{ name = "generate_report", args = { regenerate = true } }]
+expect.reply_has = ["https://docs\\.google\\.com/presentation/d/eval-deck-ops-2026-09/edit"]
+
+[[case]]
+id = "ops-redo"
+world.decks = { ops = ["2026-09"] }
+say = ["redo the September operations review", "regenerate the September ops review"]
+expect.call = { name = "generate_report", args = { report_type = "ops", month = "2026-09", regenerate = true } }
+
+[[case]]
+id = "other-type-deck"
+# A Business Review deck for September must not make the operations review "exist".
+world.decks = { mbr = ["2026-09"] }
+say = ["make an operations review for September"]
+expect.call = { name = "generate_report", args = { report_type = "ops", month = "2026-09" } }
+expect.reply_lacks = ["eval-deck-mbr"]
