@@ -176,17 +176,16 @@ less; `--case` and `--n 1` give a quick loop.
   context).
 
 ## Open questions
-- Is `qwen3.5:9b` the right Ollama tag and does it fit in memory alongside the other apps?
-  Check in task 6.
-- Do 3 runs at temperature 0 ever differ on Ollama? Task 4 answers it. If never, keep N=3
-  anyway; it's cheap insurance.
+- ~~Is `qwen3.5:9b` the right Ollama tag?~~ Yes (7.6 GB); ran fine locally.
+- ~~Do 3 runs at temperature 0 ever differ on Ollama?~~ Yes, occasionally (`missing-month`
+  passed 1/9, then 2/9 on the same prompt). N=3 stays.
 
 ## Definition of Done
-- [ ] AC-1.1, AC-2.1 (smoke test), AC-3.1 covered by passing tests
-- [ ] `make check` clean (including `evals/`), `make test` green
-- [ ] No changes to `pipeline.py`, `reports/`, `insights.py`, `slides.py`, `db.py`
-- [ ] `uv run python -m evals.run` prints the table; `--case missing-month --n 1` works
+- [x] AC-1.1, AC-2.1 (smoke test), AC-3.1 covered by passing tests
+- [x] `make check` clean (including `evals/`), `make test` green
+- [x] No changes to `pipeline.py`, `reports/`, `insights.py`, `slides.py`, `db.py`
+- [x] `uv run python -m evals.run` prints the table; `--case missing-month --n 1` works
       (AC-4.1)
-- [ ] `evals/README.md` has the baseline, prompt-change and 9b rows (AC-5.1); the ship rule
+- [x] `evals/README.md` has the baseline, prompt-change and 9b rows (AC-5.1); the ship rule
       was applied
-- [ ] `docs/agent-plan.md` Phase 3 status and findings, `CLAUDE.md` commands updated
+- [x] `docs/agent-plan.md` Phase 3 status and findings, `CLAUDE.md` commands updated
