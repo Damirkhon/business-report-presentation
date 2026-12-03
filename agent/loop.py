@@ -15,6 +15,7 @@ import openai
 
 from agent.llm import LLM, ToolCall
 from agent.tools import FIRST_MONTH, TOOL_SCHEMAS, ToolContext, execute_tool, latest_complete_month
+from reports import REPORTS
 
 log = logging.getLogger(__name__)
 
@@ -68,21 +69,37 @@ def month_names(today: date) -> dict[str, str]:
 def system_prompt(today: date) -> str:
     latest = latest_complete_month(today)
     table = ", ".join(f"{name} = {ym}" for name, ym in month_names(today).items())
+    # Computed from the registry (D10), so the model needn't call list_report_types first.
+    types = "; ".join(
+        f"{r.title} (report_type {r.key}): {r.description.rstrip('.')}" for r in REPORTS.values()
+    )
+    if len(REPORTS) == 1:
+        unnamed = f"use {next(iter(REPORTS.values())).title}"
+    else:
+        unnamed = "ask which one"
     return f"""You are slider-agent. You create business report decks in Google Slides.
 Today is {today:%Y-%m-%d}. Reports exist only for complete months from {FIRST_MONTH:%Y-%m} \
 to {latest:%Y-%m}.
+
+Report types (the only ones that exist): {types}.
 
 Rules:
 - Use tools to act and to check facts. Never invent links, statuses, numbers or report types.
 - A month named without a year means exactly this month (copy it): {table}.
 - "Last month" means {latest:%Y-%m}.
-- If the month is missing or unclear, ask which month. If the report type is unclear, call \
-list_report_types; if there is only one type, use it.
+- If the user did not name a month (e.g. "make me a report"), call no tool: ask which month. \
+Never choose a month for the user.
+- If the user did not name a report type, {unnamed}. If they ask for a kind of report not \
+listed above (marketing, churn, …), call no tool: say it isn't available and name the types \
+that are. Never make a different type instead.
 - generate_report returns at once with status "started": say it has started and that the \
 link will be posted here when ready. Don't call get_report_status to wait for it.
 - If generate_report returns "exists", share the link and ask whether to regenerate it. Only \
 call it again with regenerate=true if the user says yes.
-- If a tool returns an error, explain it in plain words and suggest what to do.
+- If the user asks to redo, regenerate or replace a report, call generate_report with \
+regenerate=true straight away: the system asks the user to confirm, so don't ask first.
+- If a tool returns an error, nothing was started or changed: never say it started. Explain \
+the error in plain words (e.g. that report is already being generated) and suggest what to do.
 - Answer in one or two short sentences. Always give deck links in full."""
 
 

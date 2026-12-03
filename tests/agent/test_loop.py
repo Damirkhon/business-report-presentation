@@ -7,6 +7,7 @@ stubbed at `agent.loop.execute_tool` except where a real, DB-free tool is used o
 
 import asyncio
 import json
+import types
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
@@ -499,6 +500,26 @@ def test_system_prompt() -> None:
     assert "2026-11" in prompt
     assert "December = 2025-12" in prompt
     assert '"Last month" means 2026-11' in prompt
+    # Report types come from the registry (D10); rules added after the Phase 3 baseline eval.
+    assert "Business Review (report_type mbr)" in prompt
+    assert ".." not in prompt
+    assert "use Business Review" in prompt  # only one type: it's the default
+    assert "ask which month" in prompt
+    assert "regenerate=true straight away" in prompt
+
+
+def test_system_prompt_asks_for_the_type_when_several_exist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import reports
+
+    second = types.SimpleNamespace(key="ops", title="Ops Review", description="Ops.")
+    monkeypatch.setitem(reports.REPORTS, "ops", second)
+
+    prompt = system_prompt(date(2026, 12, 2))
+
+    assert "Ops Review (report_type ops): Ops" in prompt
+    assert "did not name a report type, ask which one" in prompt
 
 
 # --- history survives abnormal exits; only "unreachable" errors are masked --------------
