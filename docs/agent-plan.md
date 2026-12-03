@@ -15,8 +15,8 @@ reasoning behind it.
 |-------|--------|--------|
 | 0 Housekeeping + project tooling | `main` (initial commit), `feature/p1-pipeline-seams` (tooling commit) | ✅ done |
 | 1 Pipeline seams + DB test harness | `feature/p1-pipeline-seams` | ✅ done |
-| 2 Agent core in the terminal | `feature/p2-agent-core` | ⏭ next |
-| 3 Agent evals | `feature/p3-agent-evals` | — |
+| 2 Agent core in the terminal | `feature/p2-agent-core` | ✅ done |
+| 3 Agent evals | `feature/p3-agent-evals` | ⏭ next |
 | 4 Second report type (ops) | `feature/p4-ops-report` | — |
 | 5 Slack | `feature/p5-slack` | — |
 | 6 Optional extensions | one branch each | — |
@@ -170,16 +170,16 @@ produces the same deck as before.
 `schema.sql`, apply by hand to existing DBs), and two fixes found by the new tests — a zero
 target/attainment shown as "n/a", and `money`/`pct` rounding half-to-even.
 
-### Phase 2 — Agent core in the terminal (`feature/p2-agent-core`, SPEC first)
+### Phase 2 — Agent core in the terminal (`feature/p2-agent-core`, SPEC first) ✅
 New package `agent/`:
 
 | File | Contents |
 |------|----------|
 | `agent/llm.py` | `LLM` protocol, `OpenAICompatLLM` (`AsyncOpenAI` → Ollama `/v1`, `reasoning_effort="none"`, temp 0, timeout) |
-| `agent/tools.py` | Tool JSON schemas built from `REPORTS`; `parse_month`; the four tool functions (async, blocking parts in `to_thread`); `execute_tool(name, args, ctx)` with the error-to-dict wrapper |
-| `agent/jobs.py` | `JobRunner`: `submit(run, notify)` creates a task, keeps a reference in a `set`, semaphore for concurrency, catches and reports exceptions |
-| `agent/loop.py` | `AgentContext` (notify, confirm, job runner); `system_prompt()`; `async run_agent(messages, ctx, llm) -> str` with step limit and tool-call dispatch |
-| `agent/cli.py` | REPL: `asyncio.run(main())`, input via `await asyncio.to_thread(input, "you> ")` so job notifications print while you type |
+| `agent/tools.py` | Tool JSON schemas built from `REPORTS`; `parse_month`; the four tool functions (async, blocking parts in `to_thread`); `ToolContext` (jobs, confirm, today); `execute_tool(call, ctx)` with the error-to-dict wrapper |
+| `agent/jobs.py` | `JobRunner(notify)`: `submit(run)` creates a task, keeps a reference in a `set`, semaphore for concurrency, catches and reports exceptions |
+| `agent/loop.py` | `Conversation`; `system_prompt(today)` with the month table; `async run_agent(conversation, text, ctx, llm) -> str` with step limit, tool-call dispatch, history trim |
+| `agent/cli.py` | REPL: `asyncio.run(main())`, stdin read by a daemon thread into an `asyncio.Queue` so job notifications print while you type; logs to a file |
 
 Tool contracts:
 
@@ -205,6 +205,14 @@ status, December → validation, "make me a report" → clarification), plus "re
 **Done when:** a September deck is generated from a natural-language request, the link
 arrives as a notification after the agent already replied "started", the REPL stays
 responsive during the run, and tests are green.
+
+*Delivered:* spec at `docs/features/agent-core/SPEC.md`. Learned on the way: `/v1` disables
+qwen thinking with `reasoning_effort="none"` (~1.5 s per turn instead of ~10 s); the model
+mapped "October" to the wrong year until the month table was computed in code (D10); console
+logs broke the chat, so the REPL logs to a file. Known gaps, moved to Phase 3 evals: "make me
+a report" picks the latest month instead of asking; the model offers to "check again" on its
+own. For Phase 5: the deck check and the claim aren't atomic, and concurrent turns on one
+`Conversation` would need a lock.
 
 ### Phase 3 — Agent evals (`feature/p3-agent-evals`)
 `evals/cases.yaml` + `evals/run.py`, run against the real model with generation tools
