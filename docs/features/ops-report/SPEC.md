@@ -60,8 +60,13 @@ Decisions made for this spec:
   - counts: `pct` change;
   - days: `days_change`;
   - rates: `pp`.
-- Medians use `APPROX_QUANTILES(x, 100)[OFFSET(50)]`. Hours are converted to days in code as
-  `Decimal`.
+- Medians use `PERCENTILE_CONT(x, 0.5)`, which is exact and gives the same number for the
+  same data (`APPROX_QUANTILES` is neither). The SQL returns minutes; code converts them to
+  days as `Decimal`.
+- **Cut-off `@as_of`** (decided in task 3): the dataset contains future-dated events. For
+  2026-11, 43 ship times and 377 delivery times are later than today. A ship, delivery or
+  return after `as_of` (the build time) counts as not happened yet, and the facts carry
+  `data_as_of`. Rerunning a recent month can therefore change its numbers.
 - **Distribution centers** (`order_items → inventory_items → distribution_centers`), all of
   them (10 in the dataset), sorted by items shipped (descending). Per center: name, items
   shipped, median days to ship, return rate.
@@ -113,9 +118,10 @@ Decisions made for this spec:
 
 ## Design
 - **Data model / migrations:** none. `report_runs.report_type` already holds any key.
-- **Interfaces:** `reports.ops.OpsReportType` implements `ReportType`. New dataclasses
-  `OpsMetric`, `CenterRow`, `OpsReport`. Pure `compute(totals_rows, center_rows, month) ->
-  OpsReport`.
+- **Interfaces:** `reports.ops.OperationsReview` implements `ReportType`. New dataclasses
+  `OpsMetric`, `CenterRow`, `OpsReport`. Pure `compute(totals, centers, month, prev, as_of)
+  -> OpsReport`; `build_report(month, as_of)` runs the two queries. The count column is
+  `item_count`, because BigQuery `Row.items` is a method.
 - **Files:**
   - Add: `reports/ops.py`, `tests/unit/test_ops.py`, and the template appendix (below).
   - Change:
@@ -155,11 +161,10 @@ Decisions made for this spec:
 - Changing the default model.
 
 ## Open questions
-- `thelook_ecommerce` is synthetic and moving; some items may have `shipped_at`/`delivered_at`
-  in the future relative to "now". Task 3 checks the latest complete month. If it happens,
-  count only events at or before the end of the run's month, and state that in the facts.
-- Is the median from `APPROX_QUANTILES` stable enough between runs for the number check? It
-  is deterministic for the same data, but confirm in task 3.
+- ~~Future-dated events?~~ Yes: they are counted up to `as_of`, the build time (see FR-3).
+  Cutting at the end of the month instead would hide every item ordered late in the month
+  and shipped early the next one.
+- ~~Is `APPROX_QUANTILES` stable?~~ Not guaranteed, so `PERCENTILE_CONT` is used.
 
 ## Definition of Done
 - [ ] AC-1.*, AC-2.1, AC-3.* covered by passing tests
