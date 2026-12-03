@@ -43,14 +43,25 @@ step-limit or model-unavailable fallback text.
 
 ## Results
 
-Rates are runs passed / total, with 38 phrasings × 3 runs = 114 runs. Run on a MacBook Pro with
-local Ollama.
+Rates are runs passed out of the total: 38 phrasings × 3 runs = 114 runs. All were run on a
+MacBook Pro with local Ollama, using the grader and cases at `cbe3ae2`.
 
-| date | model | prompt (commit) | overall | notes |
+| date | model | prompt | overall | not at 100% |
 |---|---|---|---|---|
-| 2026-12-03 | qwen3.5:4b | Phase 2 prompt (`212e469`) | 92/114 = 81% · 7.5 min | `missing-month` 22%: picks November. `unknown-type` 0%: makes a Business Review for "churn analysis" and says the churn deck started. `redo` 0%: checks the status and asks, so with the harness `[y/N]` the user confirms twice. `already-running` 50%: says "has started" after the error |
-| 2026-12-03 | qwen3.5:4b | report types in the prompt + 4 rules (`859552d`) | 111/114 = 97% · 6.5 min | every target case at 100% except `missing-month` 67%: "I need a business review" still picks November (3/3). No case lost runs, so the change shipped |
-| 2026-12-03 | qwen3.5:9b | same as above (`d585feb`) | 105/114 = 92% · 18.4 min | `month-december` 0%: ignores the month table and treats "December" as 2026-12, then asks or offers November. `redo` 50%: asks for confirmation itself. Better than 4b at `missing-month` (100%). Raw score 96/114: the `list-types` case still required the tool call although the types are in the prompt now; case fixed, 9/9 on both models after |
+| 2026-12-03 | qwen3.5:4b | Phase 2 (`212e469`) | 88/114 = 77% · 5.4 min | `missing-month` 11%: picks November. `unknown-type` 0%: makes a Business Review for "churn analysis" and says the churn deck started. `redo` 0%: checks the status and asks, so the user confirms twice (the model, then the harness `[y/N]`). `already-running` 50%: says "has started" after the error. `future-month` 67%: "this month" → "November 2025 has never been run…" |
+| 2026-12-03 | **qwen3.5:4b** | **report types in the prompt + 4 rules (`859552d`, shipped)** | **110/114 = 96% · 4.9 min** | `missing-month` 56%: "make me a report" sometimes looks up November and offers it; "I need a business review" makes November (3/3) |
+| 2026-12-03 | qwen3.5:9b | same (`859552d`) | 102/114 = 89% · 18.5 min | `month-december` 0%: ignores the month table and treats "December" as 2026-12. `redo` 50%: asks for confirmation itself. `future-month` 67%: calls November "this month" |
+
+The Phase 2 prompt row was run by checking out its `agent/loop.py` on top of `cbe3ae2`, so its
+results file says `+dirty`.
+
+**Earlier numbers, before the code review tightened the grader:** 81% → 97% for 4b and 92% for
+9b. The review found false passes:
+- `future-month` accepted "November has never been run" as an explanation;
+- `asks` accepted "let me know…" and a `?` inside a link;
+- a matching call counted even when the tool rejected it.
+
+The ship decision didn't change.
 
 ### What moved the numbers
 
@@ -62,7 +73,7 @@ local Ollama.
   `redo` (0 → 100%). The model was being careful because it didn't know the harness was.
 - **Spelling out what an error means.** "Nothing was started or changed: never say it
   started" fixed `already-running` (50 → 100%).
-- **Asking for a month is the hardest.** A stronger rule took `missing-month` from 22% to 67%.
+- **Asking for a month is the hardest.** A stronger rule took `missing-month` from 11% to 56%.
   "I need a business review" still picks the latest month every time. If it matters, it should
   be enforced in code (for example, `generate_report` requiring a month the user actually
   typed), not by more prompt.
@@ -72,11 +83,14 @@ local Ollama.
   ("I need the September report", "last month's business review") that can mean *find* as well
   as *make*. The model checked the status and offered to generate, which is fair. They were
   reworded to ask clearly for a new report.
-- **Bigger isn't better here.** `qwen3.5:9b` scored lower (92% vs 97%) and is about 3× slower
-  (≈10–14 s vs ≈3–4 s per action). It is better at asking for a missing month, but trusts its
+- **Bigger isn't better here.** `qwen3.5:9b` scored lower (89% vs 96%) and is about 3× slower
+  (≈10–14 s vs ≈3–4 s per action). It asks for a missing month every time (100%), but trusts its
   own idea of "December" over the table it was given. The prompt was tuned on 4b, so part of the
   gap is overfitting to 4b. `qwen3.5:4b` stays the default.
 - **A prompt change can make a case's expectation wrong.** Once the types were in the prompt,
   "what reports can you make?" no longer needed a tool. The 9b answered directly and failed a
   case that expected `list_report_types`. Cases should check the outcome, not a route the
   prompt made optional.
+- **Check the grader as hard as the model.** The first grader let through answers that sounded
+  right but did the wrong thing. Reading the saved transcripts of *passing* runs found them, not
+  only the failing ones.

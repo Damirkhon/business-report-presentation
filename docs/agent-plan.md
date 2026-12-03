@@ -231,9 +231,9 @@ in `evals/README.md`.
 - grading is rule-based (calls, arguments, regexes, no invented links).
 
 Results (`evals/README.md`):
-- the Phase 2 prompt scored 81% on `qwen3.5:4b`;
-- listing the report types in the prompt (D10) plus four rules raised it to **97%**;
-- `qwen3.5:9b` scored 92% and is about 3× slower, so 4b stays the default.
+- the Phase 2 prompt scored 77% on `qwen3.5:4b`;
+- listing the report types in the prompt (D10) plus four rules raised it to **96%**;
+- `qwen3.5:9b` scored 89% and is about 3× slower, so 4b stays the default.
 
 Open: "I need a business review" still picks the latest month. If that matters, enforce it in
 code rather than in the prompt.
