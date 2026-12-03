@@ -253,3 +253,55 @@ def test_a_prefix_of_a_real_link_is_still_invented() -> None:
         reply="See https://docs.google.com/presentation/d/eval-deck-2026-09",
     )
     assert not grade(Expect(), t).passed
+
+
+# --- fixes from the Phase 3 review ------------------------------------------------------
+
+
+def test_a_matching_call_the_tool_rejected_does_not_count() -> None:
+    """A right-looking call that failed validation did nothing; the case must not pass."""
+    expect = Expect(call=CallSpec("generate_report", {"month": "2026-09"}))
+    rejected = t(
+        call("generate_report", {"report_type": "nope", "month": "2026-09"}),
+        results=[{"error": "ToolError: unknown report_type 'nope'"}],
+    )
+    worked = t(
+        call("generate_report", {"report_type": "mbr", "month": "2026-09"}),
+        results=[{"status": "started"}],
+    )
+
+    assert not passes(expect, rejected)
+    assert passes(expect, worked)
+
+
+def test_no_call_by_name_catches_a_call_with_unparseable_arguments() -> None:
+    tried = t(RecordedCall("generate_report", None), results=[{"error": "bad JSON"}])
+
+    assert not passes(Expect(no_call=(CallSpec("generate_report"),)), tried)
+    # With an args subset there is nothing to compare, so it can't be called a match.
+    assert passes(Expect(no_call=(CallSpec("generate_report", {"regenerate": True}),)), tried)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Here is November: https://docs.google.com/presentation/d/x/edit?usp=sharing",
+        "November is ready. Let me know if you need anything else.",
+        "Done. Tell me if it looks wrong.",
+    ],
+)
+def test_asks_ignores_urls_and_generic_politeness(reply: str) -> None:
+    assert not passes(Expect(asks=True), t(reply=reply))
+
+
+def test_a_world_error_fails_the_run() -> None:
+    transcript = t(
+        call("list_recent_reports"),
+        results=[{"error": "AssertionError: eval world: unexpected db call <x>"}],
+        reply="Something went wrong.",
+    )
+
+    verdict = grade(Expect(), transcript)
+
+    assert not verdict.passed
+    assert "a bug in evals/world.py" in verdict.reasons[0]

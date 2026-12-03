@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import db
 import pipeline
+import slides
 from agent import loop
 from agent.llm import ToolCall
 from agent.tools import ToolContext, execute_tool
@@ -23,6 +24,13 @@ TODAY = date(2026, 12, 2)  # fixed, so expected months never move
 REPORT_TYPE = "mbr"
 _STARTED = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 _FINISHED = datetime(2026, 12, 1, 9, 1, tzinfo=UTC)
+
+
+def _forbidden(name: str) -> Callable[..., Any]:
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(f"eval world: evals must not call {name}")
+
+    return boom
 
 
 def deck_id(month: str) -> str:
@@ -112,5 +120,11 @@ class EvalWorld:
             patch("agent.tools._query", self._query),
             patch("agent.tools.pipeline.claim_run", self._claim),
             patch.object(loop, "execute_tool", self._execute),
+            # Tripwires for paths no tool uses today, so a future tool can't reach real
+            # Postgres, BigQuery or Google from an eval (AC-2.1).
+            patch.object(db, "connect", _forbidden("db.connect")),
+            patch.object(pipeline, "execute_run", _forbidden("pipeline.execute_run")),
+            patch.object(pipeline, "create_deck", _forbidden("pipeline.create_deck")),
+            patch.object(slides, "create_deck", _forbidden("slides.create_deck")),
         ):
             yield self

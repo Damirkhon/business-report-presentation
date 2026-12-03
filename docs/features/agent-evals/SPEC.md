@@ -124,7 +124,8 @@ less; `--case` and `--n 1` give a quick loop.
 - **Data model / migrations:** none. Results are JSON files, git-ignored.
 - **Interfaces:**
   - `evals.cases.load(path) -> list[Case]`
-  - `evals.world.World(case)` gives `.ctx`, `.calls`, `.results` and a patch context manager
+  - `evals.world.EvalWorld(case)` gives `.ctx`, `.transcript` (calls, results, reply) and `active()`, a
+    patch context manager that also trips on `db.connect`, `execute_run` and `create_deck`
   - `evals.grade.grade(expect, transcript) -> Verdict(passed, reasons)`
   - `evals.run.main(argv)`
   - The runner uses `run_agent(..., on_tool_call=...)` and `OpenAICompatLLM(model=...,

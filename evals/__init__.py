@@ -15,4 +15,6 @@ def _no_bigquery(sql: str, params: list) -> list:
 
 _fake_bq = types.ModuleType("bq")
 _fake_bq.run_query = _no_bigquery  # type: ignore[attr-defined]
-sys.modules.setdefault("bq", _fake_bq)
+sys.modules.setdefault("bq", _fake_bq)  # tests/conftest.py may have installed its own fake
+if hasattr(sys.modules["bq"], "client"):
+    raise RuntimeError("the real bq module was imported before evals; import evals first")

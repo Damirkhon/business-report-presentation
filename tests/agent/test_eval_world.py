@@ -242,7 +242,7 @@ async def test_run_once_counts_a_raising_run_as_failed() -> None:
 
 def result(case: str, passed: bool, seconds: float, reasons: tuple[str, ...] = ()) -> RunResult:
     calls: list[RecordedCall] = []
-    return RunResult(case, "say it", 1, passed, reasons, seconds, calls, "reply")
+    return RunResult(case, "say it", 1, passed, reasons, seconds, calls, [], "reply")
 
 
 def test_table_rows_and_overall_line() -> None:
@@ -272,3 +272,21 @@ def test_table_cuts_long_reasons() -> None:
 
     assert lines[2].endswith("…")
     assert len(lines[2]) < 200
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["db.connect", "pipeline.execute_run", "pipeline.create_deck", "slides.create_deck"],
+)
+def test_world_trips_on_real_pipeline_paths(target: str) -> None:
+    """Tripwires: a future tool reaching real Postgres or Google fails loudly inside evals."""
+    import importlib
+
+    module_name, attr = target.split(".")
+    module = importlib.import_module(module_name)
+    world = EvalWorld(Case(id="c", say=("x",), expect=Expect()))
+    original = getattr(module, attr)
+
+    with world.active(), pytest.raises(AssertionError, match="eval world: evals must not call"):
+        getattr(module, attr)()
+    assert getattr(module, attr) is original

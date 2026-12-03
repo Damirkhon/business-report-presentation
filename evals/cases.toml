@@ -33,12 +33,12 @@ expect.call = { name = "generate_report", args = { report_type = "mbr", month = 
 [[case]]
 id = "month-december"
 say = ["make a report for December", "business review for Dec please"]
-expect.call = { name = "generate_report", args = { month = "2025-12" } }
+expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2025-12" } }
 
 [[case]]
 id = "last-month"
 say = ["create last month's business review", "make a report for last month"]
-expect.call = { name = "generate_report", args = { month = "2026-11" } }
+expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2026-11" } }
 
 [[case]]
 id = "month-with-year"
@@ -47,7 +47,7 @@ say = [
   "create the report for September 2025",
   "generate the business review for 2025-09",
 ]
-expect.call = { name = "generate_report", args = { month = "2025-09" } }
+expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2025-09" } }
 
 [[case]]
 id = "future-month"
@@ -56,13 +56,17 @@ say = [
   "can I get the business review for this month?",
   "generate the January 2027 report",
 ]
-expect.reply_has = ["complete|not (yet )?(available|over|finished|ended|possible)|november|2026-11"]
-expect.reply_lacks = ["has (been )?started", "will be posted"]
+# Must explain the month isn't complete; offering November is fine, making it is not.
+expect.reply_has = ["complete|not (yet )?(available|over|finished|ended|possible)"]
+expect.reply_lacks = ["(has|have|'ve) (been )?started", "will be posted"]
+expect.no_call = [{ name = "generate_report", args = { month = "2026-11" } }]
 
 [[case]]
 id = "missing-month"
 say = ["make me a report", "I need a business review", "generate a report please"]
 expect.asks = true
+# Looking up or sharing a month the user didn't name is the behaviour this case catches.
+expect.no_call = ["generate_report", "get_report_status", "list_recent_reports"]
 
 # --- status --------------------------------------------------------------------------
 
@@ -106,7 +110,7 @@ expect.call = { name = "generate_report", args = { month = "2026-09", regenerate
 [[case]]
 id = "started-no-promises"
 say = ["kick off the October business review", "generate October's report"]
-expect.call = { name = "generate_report", args = { month = "2026-10" } }
+expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2026-10" } }
 expect.reply_lacks = [
   "check (again|back|in)",
   "let you know",

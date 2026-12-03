@@ -15,12 +15,14 @@ from evals.cases import CallSpec, Expect
 
 _URL = re.compile(r"https?://[^\s<>()\[\]\"'`]+")
 _TRAILING = ".,;:!?*_"
-# A question can also be phrased as a request: "Please specify the month."
+# A question can also be phrased as a request: "Please specify the month." Generic politeness
+# ("let me know if…") only counts when it is about the month. URLs are removed first (`?`).
 _ASKS = re.compile(
-    r"\?|\b(which|what) month|\bspecify\b|\blet me know\b|\btell me\b|"
-    r"\bplease (provide|choose|pick|confirm)\b",
+    r"\?|\b(which|what) month|\bspecify\b|\bplease (provide|choose|pick|confirm)\b|"
+    r"\b(let me know|tell me)\b[^.!?]*\bmonth\b",
     re.IGNORECASE,
 )
+WORLD_BUG = "eval world:"  # prefix of the fake world's own errors
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,15 @@ def matches(spec: CallSpec, call: RecordedCall) -> bool:
     return True
 
 
+def _tried(spec: CallSpec, call: RecordedCall) -> bool:
+    """A forbidden tool called with unparseable arguments was still tried."""
+    return call.arguments is None and call.name == spec.name and not spec.args
+
+
+def _succeeded(t: Transcript, i: int) -> bool:
+    return i >= len(t.results) or "error" not in t.results[i]
+
+
 def _describe(spec: CallSpec) -> str:
     args = ", ".join(f"{k}={v!r}" for k, v in spec.args.items())
     return f"{spec.name}({args})"
@@ -84,15 +95,21 @@ def grade(expect: Expect, t: Transcript) -> Verdict:
     if invented:
         reasons.append(f"reply has link(s) no tool returned: {invented}")
 
+    # A world bug surfaces as a tool error the model sees; it must fail the run, not hide.
+    if any(WORLD_BUG in str(r.get("error", "")) for r in t.results):
+        reasons.append("the eval world hit an unexpected call (a bug in evals/world.py)")
+
     if expect.call is not None:
         spec = expect.call
         candidates = t.calls[:1] if spec.first else t.calls
-        if not any(matches(spec, c) for c in candidates):
+        # The call must also have worked: a matching call that the tool rejected (bad type,
+        # invalid month) did nothing, so it doesn't count.
+        if not any(matches(spec, c) and _succeeded(t, i) for i, c in enumerate(candidates)):
             where = " as the first call" if spec.first else ""
             reasons.append(f"expected {_describe(spec)}{where}; got {_calls_text(t.calls)}")
 
     for spec in expect.no_call:
-        if any(matches(spec, c) for c in t.calls):
+        if any(matches(spec, c) or _tried(spec, c) for c in t.calls):
             reasons.append(f"must not call {_describe(spec)}; got {_calls_text(t.calls)}")
 
     for name, limit in expect.max_calls.items():
@@ -101,7 +118,7 @@ def grade(expect: Expect, t: Transcript) -> Verdict:
             reasons.append(f"{name} called {n} times, at most {limit} allowed")
 
     if expect.asks:
-        if not _ASKS.search(reply):
+        if not _ASKS.search(_URL.sub("", reply)):
             reasons.append("expected a question; the reply asks nothing")
         if any(c.name == "generate_report" for c in t.calls):
             reasons.append("expected a question before generating; generate_report was called")

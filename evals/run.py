@@ -16,6 +16,7 @@ import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from agent.llm import DEFAULT_MODEL, LLM, OpenAICompatLLM
 from agent.loop import MODEL_UNAVAILABLE_REPLY, Conversation, run_agent
@@ -42,6 +43,7 @@ class RunResult:
     reasons: tuple[str, ...]
     seconds: float
     calls: list[RecordedCall]
+    results: list[dict[str, Any]]  # what each tool returned, in call order
     reply: str
 
 
@@ -71,6 +73,7 @@ async def run_once(case: Case, text: str, attempt: int, llm: LLM) -> RunResult:
         reasons=reasons,
         seconds=round(time.perf_counter() - start, 2),
         calls=world.transcript.calls,
+        results=world.transcript.results,
         reply=reply,
     )
 
@@ -123,7 +126,7 @@ def _commit() -> str:
             ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
         ).stdout.strip()
         dirty = subprocess.run(
-            ["git", "status", "--porcelain", "--", "agent/"],
+            ["git", "status", "--porcelain", "--", "agent/", "evals/"],
             check=False,
             capture_output=True,
             text=True,
@@ -140,7 +143,7 @@ def save(results: list[RunResult], model: str, n: int) -> Path:
     passed = sum(r.passed for r in results)
     payload = {
         "model": model,
-        "commit": _commit(),  # "+dirty" means agent/ had uncommitted changes (prompt edits)
+        "commit": _commit(),  # "+dirty": uncommitted changes in agent/ or evals/
         "n": n,
         "passed": passed,
         "total": len(results),
