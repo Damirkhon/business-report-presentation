@@ -15,6 +15,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY *.py ./
 COPY reports/ ./reports/
+COPY agent/ ./agent/
 
 RUN useradd --create-home app
 USER app

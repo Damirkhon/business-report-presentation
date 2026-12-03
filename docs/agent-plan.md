@@ -15,8 +15,8 @@ reasoning behind it.
 |-------|--------|--------|
 | 0 Housekeeping + project tooling | `main` (initial commit), `feature/p1-pipeline-seams` (tooling commit) | ✅ done |
 | 1 Pipeline seams + DB test harness | `feature/p1-pipeline-seams` | ✅ done |
-| 2 Agent core in the terminal | `feature/p2-agent-core` | ⏭ next |
-| 3 Agent evals | `feature/p3-agent-evals` | — |
+| 2 Agent core in the terminal | `feature/p2-agent-core` | ✅ done |
+| 3 Agent evals | `feature/p3-agent-evals` | ⏭ next |
 | 4 Second report type (ops) | `feature/p4-ops-report` | — |
 | 5 Slack | `feature/p5-slack` | — |
 | 6 Optional extensions | one branch each | — |
@@ -49,7 +49,7 @@ Then the project tooling: `CLAUDE.md`, `.claude/` (git-branch guard and format h
                            ▼
                  agent/loop.py   run_agent(conversation, ctx)       ← async
                   │      │
-                  │      └── agent/llm.py   OllamaClient.chat(messages, tools)  (httpx.AsyncClient)
+                  │      └── agent/llm.py   OpenAICompatLLM.chat(messages, tools)  (AsyncOpenAI → Ollama /v1)
                   ▼
                  agent/tools.py  — narrow, validated tool functions
                   ├── list_report_types()
@@ -78,7 +78,7 @@ at the end as a second "transport" over the same `agent/tools.py`.
 
 **D2. Async agent core, sync pipeline.**
 - The agent loop spends its time waiting on Ollama and Slack → `async def`,
-  `httpx.AsyncClient`.
+  `AsyncOpenAI`.
 - The pipeline (BigQuery, psycopg, Google APIs via `requests`) stays sync. It is
   only ever called through `await asyncio.to_thread(...)`, never directly from an
   `async def`. Rule of thumb: *every blocking call in an async function is a bug
@@ -115,8 +115,16 @@ trimmed to the last ~20 messages; at most N concurrent pipeline jobs
 (`asyncio.Semaphore(1)` — local Ollama is the bottleneck anyway).
 
 **D8. A thin LLM interface so the loop is testable.** `class LLM(Protocol):
-async def chat(messages, tools) -> dict`. `OllamaClient` implements it; tests use
-a `ScriptedLLM` that returns canned replies. Swapping to a bigger model later is one class.
+async def chat(messages, tools) -> AssistantTurn`. `OpenAICompatLLM` implements it with
+the OpenAI SDK against Ollama's OpenAI-compatible `/v1` (chosen in the Phase 2 spec, so the
+same client can later point at any compatible server); tests use a `ScriptedLLM` that
+returns canned turns. `reasoning_effort="none"` turns off qwen3.5 thinking: ~1.5 s per turn
+instead of ~10 s.
+
+**D10. Facts the model must get right are computed in code.** Learned in Phase 2: with
+examples alone, `qwen3.5:4b` resolved "October" to the wrong year; given a month-name →
+YYYY-MM table built in Python, it got every month right. Same idea as the insights step
+(pre-formatted numbers): don't ask a small model to do arithmetic you can hand it.
 
 **D9. Tests ship with the code, evals are separate.** Each phase's DoD includes its
 tests (unit / integration / agent, per `CLAUDE.md` § Testing). Model *behaviour* — does
@@ -162,16 +170,16 @@ produces the same deck as before.
 `schema.sql`, apply by hand to existing DBs), and two fixes found by the new tests — a zero
 target/attainment shown as "n/a", and `money`/`pct` rounding half-to-even.
 
-### Phase 2 — Agent core in the terminal (`feature/p2-agent-core`, SPEC first)
+### Phase 2 — Agent core in the terminal (`feature/p2-agent-core`, SPEC first) ✅
 New package `agent/`:
 
 | File | Contents |
 |------|----------|
-| `agent/llm.py` | `LLM` protocol, `OllamaClient` (httpx async, `tools=`, `think=False`, temp 0, timeout) |
-| `agent/tools.py` | Tool JSON schemas built from `REPORTS`; `parse_month`; the four tool functions (async, blocking parts in `to_thread`); `execute_tool(name, args, ctx)` with the error-to-dict wrapper |
-| `agent/jobs.py` | `JobRunner`: `submit(run, notify)` creates a task, keeps a reference in a `set`, semaphore for concurrency, catches and reports exceptions |
-| `agent/loop.py` | `AgentContext` (notify, confirm, job runner); `system_prompt()`; `async run_agent(messages, ctx, llm) -> str` with step limit and tool-call dispatch |
-| `agent/cli.py` | REPL: `asyncio.run(main())`, input via `await asyncio.to_thread(input, "you> ")` so job notifications print while you type |
+| `agent/llm.py` | `LLM` protocol, `OpenAICompatLLM` (`AsyncOpenAI` → Ollama `/v1`, `reasoning_effort="none"`, temp 0, timeout) |
+| `agent/tools.py` | Tool JSON schemas built from `REPORTS`; `parse_month`; the four tool functions (async, blocking parts in `to_thread`); `ToolContext` (jobs, confirm, today); `execute_tool(call, ctx)` with the error-to-dict wrapper |
+| `agent/jobs.py` | `JobRunner(notify)`: `submit(run)` creates a task, keeps a reference in a `set`, semaphore for concurrency, catches and reports exceptions |
+| `agent/loop.py` | `Conversation`; `system_prompt(today)` with the month table; `async run_agent(conversation, text, ctx, llm) -> str` with step limit, tool-call dispatch, history trim |
+| `agent/cli.py` | REPL: `asyncio.run(main())`, stdin read by a daemon thread into an `asyncio.Queue` so job notifications print while you type; logs to a file |
 
 Tool contracts:
 
@@ -197,6 +205,14 @@ status, December → validation, "make me a report" → clarification), plus "re
 **Done when:** a September deck is generated from a natural-language request, the link
 arrives as a notification after the agent already replied "started", the REPL stays
 responsive during the run, and tests are green.
+
+*Delivered:* spec at `docs/features/agent-core/SPEC.md`. Learned on the way: `/v1` disables
+qwen thinking with `reasoning_effort="none"` (~1.5 s per turn instead of ~10 s); the model
+mapped "October" to the wrong year until the month table was computed in code (D10); console
+logs broke the chat, so the REPL logs to a file. Known gaps, moved to Phase 3 evals: "make me
+a report" picks the latest month instead of asking; the model offers to "check again" on its
+own. For Phase 5: the deck check and the claim aren't atomic, and concurrent turns on one
+`Conversation` would need a lock.
 
 ### Phase 3 — Agent evals (`feature/p3-agent-evals`)
 `evals/cases.yaml` + `evals/run.py`, run against the real model with generation tools

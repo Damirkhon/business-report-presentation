@@ -16,3 +16,6 @@ __pycache__/
 # claude code: personal settings
 .claude/settings.local.json
 .DS_Store
+
+# logs
+*.log

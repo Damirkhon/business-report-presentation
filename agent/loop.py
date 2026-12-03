@@ -1,0 +1,155 @@
+"""The agent loop: model ⇄ tools until the model answers in text or the step limit is hit.
+
+Transport-agnostic: the REPL and (later) Slack each keep one `Conversation` and call
+`run_agent` per user message.
+"""
+
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Any
+
+import openai
+
+from agent.llm import LLM, ToolCall
+from agent.tools import FIRST_MONTH, TOOL_SCHEMAS, ToolContext, execute_tool, latest_complete_month
+
+log = logging.getLogger(__name__)
+
+MAX_STEPS = 6  # model turns per user message (D7)
+MAX_HISTORY = 20  # messages kept between user messages (D7)
+
+STEP_LIMIT_REPLY = "I stopped after too many steps without finishing. Please try rephrasing."
+MODEL_UNAVAILABLE_REPLY = "I can't reach the language model right now. Please try again shortly."
+EMPTY_REPLY = "Sorry, I don't have an answer to that. Could you rephrase?"
+
+
+@dataclass
+class Conversation:
+    """History without the system prompt, which is rebuilt every turn (today's date moves)."""
+
+    messages: list[dict[str, Any]] = field(default_factory=list)
+
+
+def trim_history(messages: list[dict[str, Any]], max_messages: int) -> list[dict[str, Any]]:
+    """Keep roughly the last `max_messages`, always starting at a user message.
+
+    Starting at a user message guarantees the kept history never begins with a `tool` result
+    or an assistant message whose tool results were cut off, which the API would reject.
+    """
+    if len(messages) <= max_messages:
+        return messages
+    start = len(messages) - max_messages
+    for i in range(start, len(messages)):
+        if messages[i]["role"] == "user":
+            return messages[i:]
+    # No user message in the window (one very long tool exchange): keep the latest turn whole.
+    # Bounded in practice: one turn is at most ~2 * MAX_STEPS + 2 messages.
+    users = [i for i, m in enumerate(messages) if m["role"] == "user"]
+    return messages[users[-1] :] if users else []  # no user message at all: nothing valid
+
+
+def month_names(today: date) -> dict[str, str]:
+    """Month name → its most recent complete occurrence as YYYY-MM, e.g. December → 2025-12.
+
+    Computed in code and handed to the model as a table: a 4B model gets this date arithmetic
+    wrong when it has to infer it from examples.
+    """
+    month = latest_complete_month(today)
+    names: dict[str, str] = {}
+    while len(names) < 12:
+        names.setdefault(f"{month:%B}", f"{month:%Y-%m}")
+        month = (month.replace(day=1) - timedelta(days=1)).replace(day=1)
+    return names
+
+
+def system_prompt(today: date) -> str:
+    latest = latest_complete_month(today)
+    table = ", ".join(f"{name} = {ym}" for name, ym in month_names(today).items())
+    return f"""You are slider-agent. You create business report decks in Google Slides.
+Today is {today:%Y-%m-%d}. Reports exist only for complete months from {FIRST_MONTH:%Y-%m} \
+to {latest:%Y-%m}.
+
+Rules:
+- Use tools to act and to check facts. Never invent links, statuses, numbers or report types.
+- A month named without a year means exactly this month (copy it): {table}.
+- "Last month" means {latest:%Y-%m}.
+- If the month is missing or unclear, ask which month. If the report type is unclear, call \
+list_report_types; if there is only one type, use it.
+- generate_report returns at once with status "started": say it has started and that the \
+link will be posted here when ready. Don't call get_report_status to wait for it.
+- If generate_report returns "exists", share the link and ask whether to regenerate it. Only \
+call it again with regenerate=true if the user says yes.
+- If a tool returns an error, explain it in plain words and suggest what to do.
+- Answer in one or two short sentences. Always give deck links in full."""
+
+
+def _tool_message(call: ToolCall, result: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "role": "tool",
+        "tool_call_id": call.id,
+        "content": json.dumps(result, ensure_ascii=False, default=str),
+    }
+
+
+async def run_agent(
+    conversation: Conversation,
+    user_text: str,
+    ctx: ToolContext,
+    llm: LLM,
+    on_tool_call: Callable[[ToolCall], None] | None = None,
+) -> str:
+    """Handle one user message; returns the reply text.
+
+    The turn works on a copy of the history and only commits it when it ends normally, so an
+    exception or cancellation (Ctrl-C mid tool call) can't leave tool calls without results —
+    the next request would be rejected by the API.
+    """
+    history = [*trim_history(conversation.messages, MAX_HISTORY)]
+    history.append({"role": "user", "content": user_text})
+    reply = await _turn(history, ctx, llm, on_tool_call)
+    conversation.messages = history
+    return reply
+
+
+async def _turn(
+    history: list[dict[str, Any]],
+    ctx: ToolContext,
+    llm: LLM,
+    on_tool_call: Callable[[ToolCall], None] | None,
+) -> str:
+    for _ in range(MAX_STEPS):
+        prompt = {"role": "system", "content": system_prompt(ctx.today())}
+        try:
+            turn = await llm.chat([prompt, *history], TOOL_SCHEMAS)
+        except (
+            openai.APIConnectionError,
+            openai.InternalServerError,
+            openai.NotFoundError,
+            openai.RateLimitError,
+        ):
+            # Unreachable, timed out (APITimeoutError is a connection error), 5xx, model not
+            # pulled (404) or rate-limited (429). Anything else, e.g. 400, means our request is
+            # wrong: a bug, so it propagates.
+            log.warning("LLM call failed", exc_info=True)
+            return _reply(history, MODEL_UNAVAILABLE_REPLY)
+
+        history.append(turn.message)
+        if not turn.tool_calls:
+            return turn.content.strip() or EMPTY_REPLY
+
+        for call in turn.tool_calls:  # in order; each gets exactly one result message
+            if on_tool_call is not None:
+                on_tool_call(call)
+            result = await execute_tool(call, ctx)
+            history.append(_tool_message(call, result))
+
+    return _reply(history, STEP_LIMIT_REPLY)
+
+
+def _reply(history: list[dict[str, Any]], text: str) -> str:
+    """A reply the harness writes itself, recorded so the history stays well-formed."""
+    history.append({"role": "assistant", "content": text})
+    return text
