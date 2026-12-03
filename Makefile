@@ -1,4 +1,4 @@
-.PHONY: format check test test-unit cov
+.PHONY: format check test test-unit cov evals
 
 format:
 	uv run ruff format .
@@ -7,7 +7,7 @@ format:
 check:
 	uv run ruff format --check .
 	uv run ruff check .
-	uv run mypy --ignore-missing-imports *.py reports/ $(wildcard agent/) tests/
+	uv run mypy --ignore-missing-imports *.py reports/ $(wildcard agent/) $(wildcard evals/) tests/
 
 # Everything, including tests that start a Postgres container (needs Docker).
 test:
@@ -19,3 +19,8 @@ test-unit:
 
 cov:
 	uv run pytest -q --cov=. --cov-report=term-missing
+
+# Model-behaviour evals against local Ollama (not part of `make test`). Pass ARGS, e.g.
+# make evals ARGS="--case missing-month --n 1"
+evals:
+	uv run python -m evals.run $(ARGS)

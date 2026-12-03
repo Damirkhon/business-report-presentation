@@ -80,6 +80,7 @@ make format                      # ruff format + ruff --fix
 make check                       # format check + lint + mypy (must be clean)
 make test-unit                   # tests without Docker/network
 make test                        # all tests (testcontainers Postgres needs Docker)
+make evals                       # model evals vs local Ollama; ARGS="--case ID --n 1"
 ```
 
 ## Testing
@@ -92,7 +93,8 @@ make test                        # all tests (testcontainers Postgres needs Dock
   fake LLM (turns built through `agent.llm.parse_completion`).
 - Before trusting a prompt or tool-schema change, run it against the real model too (the
   scripted fake can't tell you how qwen behaves) — and add the case to `evals/`.
-- How well the model picks tools is measured by `evals/`, not asserted in pytest.
+- How well the model picks tools is measured by `evals/`, not asserted in pytest. After a
+  prompt or tool-schema change, run `make evals` and record the result in `evals/README.md`.
 
 ## Working rules for Claude
 

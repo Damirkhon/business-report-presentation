@@ -16,8 +16,8 @@ reasoning behind it.
 | 0 Housekeeping + project tooling | `main` (initial commit), `feature/p1-pipeline-seams` (tooling commit) | ✅ done |
 | 1 Pipeline seams + DB test harness | `feature/p1-pipeline-seams` | ✅ done |
 | 2 Agent core in the terminal | `feature/p2-agent-core` | ✅ done |
-| 3 Agent evals | `feature/p3-agent-evals` | ⏭ next |
-| 4 Second report type (ops) | `feature/p4-ops-report` | — |
+| 3 Agent evals | `feature/p3-agent-evals` | ✅ done |
+| 4 Second report type (ops) | `feature/p4-ops-report` | ⏭ next |
 | 5 Slack | `feature/p5-slack` | — |
 | 6 Optional extensions | one branch each | — |
 
@@ -214,7 +214,7 @@ a report" picks the latest month instead of asking; the model offers to "check a
 own. For Phase 5: the deck check and the claim aren't atomic, and concurrent turns on one
 `Conversation` would need a lock.
 
-### Phase 3 — Agent evals (`feature/p3-agent-evals`)
+### Phase 3 — Agent evals (`feature/p3-agent-evals`) ✅
 `evals/cases.yaml` + `evals/run.py`, run against the real model with generation tools
 stubbed (no decks created). Each case: user text → expected first tool + args, or
 "expects a clarifying question". Run each case N=5 times, print pass rate per case and
@@ -223,6 +223,20 @@ down what moved the numbers.
 
 **Done when:** `uv run python evals/run.py` prints a table, and the baseline is recorded
 in `evals/README.md`.
+
+*Delivered:* spec at `docs/features/agent-evals/SPEC.md`. Changed on the way:
+- cases are in TOML (stdlib `tomllib`), and the runner is `uv run python -m evals.run` /
+  `make evals`;
+- each case has 2–4 phrasings × 3 runs instead of N=5 identical runs;
+- grading is rule-based (calls, arguments, regexes, no invented links).
+
+Results (`evals/README.md`):
+- the Phase 2 prompt scored 77% on `qwen3.5:4b`;
+- listing the report types in the prompt (D10) plus four rules raised it to **96%**;
+- `qwen3.5:9b` scored 89% and is about 3× slower, so 4b stays the default.
+
+Open: "I need a business review" still picks the latest month. If that matters, enforce it in
+code rather than in the prompt.
 
 ### Phase 4 — Second report type (`feature/p4-ops-report`)
 `reports/ops.py` (orders, inventory_items, distribution_centers: shipping and delivery
@@ -244,6 +258,11 @@ October?" → `ops`, "how did October go?" → `mbr`.
    TTL (lost on restart — documented).
 6. Tests: handler logic with a fake Slack client (dedup, mention stripping, thread keys,
    button → future resolution).
+
+Evals first (from the Phase 3 review): with two types the prompt says "ask which one" when
+no type is named, so many eval phrasings ("make a report for December") become ambiguous.
+Make every phrasing name a type, add an `ambiguous-type` case that expects `asks`, key
+`world.decks` / `world.running` by type in `evals/world.py`, then re-baseline.
 
 **Done when:** a mention in a channel gets an immediate acknowledgement and, a minute
 later, the deck link in the same thread; two users asking at once both get correct answers.
