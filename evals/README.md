@@ -70,10 +70,16 @@ phrasings × 3 runs = 159 runs. The grader is the same as above, plus `call_any`
 
 | date | registered | prompt | overall | not at 100% |
 |---|---|---|---|---|
-| 2026-12-03 | `mbr` | Phase 3 (`09dab3a`) | 111/114 = 97% · 4.7 min | `missing-month` 67%. Raw 108/114: `future-month` failed "outside the available date range" as an explanation, so the case was widened (`21a9c9b`) and the saved runs re-graded |
-| 2026-12-03 | `mbr`, `ops` | unchanged (`4e3f20d`) | 147/159 = 92% · 7.2 min | `future-month` 67%: "make a business review for December 2026" **starts December 2025**. `ambiguous-type` 0%: "make a report for August" always picks the Business Review. `missing-month` 67% |
-| 2026-12-03 | `mbr`, `ops` | + "keep a year the user gives" + firmer "ask which type" | 150/159 = 94% · 6.0 min | `future-month` 100%; `ambiguous-type` still 0% |
-| 2026-12-03 | **`mbr`, `ops`** | **+ "keep a year the user gives" only (`e0c4d14`, shipped)** | **150/159 = 94% · 5.8 min** | `ambiguous-type` 0%, `missing-month` 67% |
+| 2026-12-03 | `mbr` | Phase 3 (`09dab3a`) | 108/114 = 95% · 4.7 min | `future-month` 67%: "make a business review for December 2026" looks up **2025-12**, then explains correctly. `missing-month` 67% |
+| 2026-12-03 | `mbr`, `ops` | unchanged (`4e3f20d`) | 147/159 = 92% · 7.2 min | `future-month` 67%: now **starts** December 2025. `ambiguous-type` 0%: "make a report for August" always picks the Business Review. `missing-month` 67% |
+| 2026-12-03 | `mbr`, `ops` | + "keep a year the user gives" + firmer "ask which type" (`4e3f20d+dirty`) | 150/159 = 94% · 6.0 min | `future-month` 100%; `ambiguous-type` still 0% |
+| 2026-12-03 | **`mbr`, `ops`** | **+ "keep a year the user gives" only (`4e3f20d+dirty`, committed as `e0c4d14`)** | **150/159 = 94% · 5.8 min** | `ambiguous-type` 0%, `missing-month` 67% |
+
+All rows were re-graded after the Phase 4 code review, with the cases at `5d38b21` (
+`future-month` forbids 2025-12 lookups; the `mbr` cases pin `report_type`). The baseline row
+grades `list-types` as it was before `ops` existed, since the case now also expects
+"operations". **Earlier numbers:** the baseline was first reported as 111/114 = 97%. That
+grade counted the three 2025-12 lookups as passes because the reply text was right.
 
 ### What moved the numbers
 
@@ -106,11 +112,13 @@ phrasings × 3 runs = 159 runs. The grader is the same as above, plus `call_any`
 - **Check the grader as hard as the model.** The first grader let through answers that sounded
   right but did the wrong thing. Reading the saved transcripts of *passing* runs found them, not
   only the failing ones.
-- **A second type changed behaviour, not code.** Registering `ops` needed no edit to
-  `agent/`; the prompt lists the types from the registry. But the longer prompt made 4b apply
-  the month table even when a year was given ("December 2026" → 2025-12), and it started the
-  wrong report without saying so. That rule had always been ambiguous; two types exposed it.
-  Fixed by one sentence, at the user's call, after the ship rule failed.
+- **A second type made an existing bug worse, not new.** Registering `ops` needed no edit to
+  `agent/`; the prompt lists the types from the registry. 4b already applied the month table
+  when a year was given ("December 2026" → 2025-12): with one type it only *looked up*
+  2025-12, which the first grader missed. With two types it *started* the wrong report. One
+  sentence fixed it (67% → 100%), at the user's call. Under the strict grade, `future-month`
+  lost no runs, so the ship rule shouldn't have tripped. It tripped only because the baseline
+  was graded too leniently. Lesson again: read the transcripts of passing runs.
 - **"Ask which one" doesn't work on 4b.** Neither the plain nor a firmer wording made it ask
   which report to make; it always picks the Business Review. Asking for the month (56–67%) and
   for the type (0%) are this model's weakest skill. If it matters, enforce it in code. For

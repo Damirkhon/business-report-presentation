@@ -101,8 +101,10 @@ Decisions made for this spec:
 
 **FR-5 Agent with two types** (no changes to `agent/` expected)
 - New eval cases:
-  - `ops-by-topic`: "how are deliveries doing in October?" → `generate_report ops 2026-10`.
-  - `mbr-by-topic`: "how did revenue do in October?" → `mbr`.
+  - `ops-by-topic`: "how are deliveries doing in July?" → `get_report_status` *or*
+    `generate_report` for `ops` 2026-07 (`call_any`: a question can fairly be answered either
+    way).
+  - `mbr-by-topic`: "how did revenue do in July?" → the same for `mbr`.
   - `ambiguous-type`: "make a report for October" → `asks`, no `generate_report`.
   - `ops-status`: "did the October operations review finish?" → `get_report_status ops`.
   - `exists` / `redo` for `ops`.
@@ -113,7 +115,9 @@ Decisions made for this spec:
     `ops` case rates.
 
 **NFR-1** No changes to `pipeline.py`, `main.py`, `agent/`, `insights.py`, `slides.py`,
-`db.py`. **NFR-2** The new SQL stays under `bq.MAX_BYTES` (50 MB); check with the dry run.
+`db.py`. **NFR-2** The new SQL stays under `bq.MAX_BYTES` (50 MB); check with the dry run. Measured
+for 2026-10: `TOTALS_SQL` 4.7 MB, `CENTERS_SQL` 13.0 MB. `order_items` isn't partitioned,
+so this grows with the dataset.
 **NFR-3** Numbers are computed as `Decimal` and formatted only through `formatting.py`.
 
 ## Design

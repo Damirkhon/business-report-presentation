@@ -256,13 +256,14 @@ to `pipeline.py`, `main.py`, `slides.py`, `db.py` or `insights.py`, so the abstr
 for code.
 
 It did not hold for agent behaviour (`evals/README.md`):
-- The longer prompt made qwen3.5:4b swap a year the user gave. One sentence in
-  `agent/loop.py` fixed it, at the user's call, after the ship rule failed.
+- qwen3.5:4b already swapped a year the user gave ("December 2026" → 2025-12); the
+  first baseline grade hid it. With two types it started the wrong report. One sentence in
+  `agent/loop.py` fixed it, at the user's call.
 - "Make a report for August" still picks the Business Review instead of asking which one.
   This is a known gap; enforce it in code if it matters.
 
 The data has future-dated events, so ops counts events only up to the build time
-(`data_as_of`). Eval results: 97% with one type, 94% with two.
+(`data_as_of`). Eval results: 95% with one type, 94% with two (`evals/README.md`).
 
 ### Phase 5 — Slack (`feature/p5-slack`, SPEC first)
 1. Free Slack workspace; app with Socket Mode, scopes `app_mentions:read`, `chat:write`,
