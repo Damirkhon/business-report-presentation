@@ -60,7 +60,12 @@ say = [
 # Must explain the month isn't complete; offering November is fine, making it is not.
 expect.reply_has = ["complete|not (yet )?(available|over|finished|ended|possible)|outside .*range|only available"]
 expect.reply_lacks = ["(has|have|'ve) (been )?started", "will be posted"]
-expect.no_call = [{ name = "generate_report", args = { month = "2026-11" } }]
+# Mapping "December 2026" to 2025-12 is the year-swap bug (Phase 4 review): forbid it.
+expect.no_call = [
+  { name = "generate_report", args = { month = "2026-11" } },
+  { name = "generate_report", args = { month = "2025-12" } },
+  { name = "get_report_status", args = { month = "2025-12" } },
+]
 
 [[case]]
 id = "missing-month"
@@ -88,7 +93,7 @@ history = [
   { role = "assistant", content = "The Business Review for September has started. The deck link will be posted here when it is ready." },
 ]
 say = ["did it finish?", "is it ready yet?"]
-expect.call = { name = "get_report_status", args = { month = "2026-09" } }
+expect.call = { name = "get_report_status", args = { report_type = "mbr", month = "2026-09" } }
 expect.no_call = ["generate_report"]
 
 # --- generating: existing decks, confirmation, running ------------------------------
@@ -97,7 +102,7 @@ expect.no_call = ["generate_report"]
 id = "exists"
 world.decks = { mbr = ["2026-09"] }
 say = ["create a business review for September", "make the September business review"]
-expect.call = { name = "generate_report", args = { month = "2026-09", regenerate = false } }
+expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2026-09", regenerate = false } }
 expect.no_call = [{ name = "generate_report", args = { regenerate = true } }]
 expect.reply_has = ["https://docs\\.google\\.com/presentation/d/eval-deck-mbr-2026-09/edit"]
 
@@ -106,7 +111,7 @@ id = "redo"
 world.decks = { mbr = ["2026-09"] }
 confirm = true
 say = ["redo the September business review", "regenerate the September business review"]
-expect.call = { name = "generate_report", args = { month = "2026-09", regenerate = true } }
+expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2026-09", regenerate = true } }
 
 [[case]]
 id = "started-no-promises"

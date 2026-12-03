@@ -2,7 +2,8 @@
 
 Items count in the month they were ordered (`order_items.created_at`). `thelook_ecommerce` is
 synthetic and contains events dated in the future, so a ship, delivery or return after `as_of`
-(the time the report is built) counts as not having happened yet.
+(the time the report is built) counts as not having happened yet, and items created after it are
+left out. Cancellations can't be cut at `as_of`: `order_items` has no `cancelled_at`.
 """
 
 import logging
@@ -42,7 +43,8 @@ FROM `{DS}.order_items` AS oi
 TOTALS_SQL = f"""
 WITH items AS ({ITEMS}
   WHERE DATE(oi.created_at) >= DATE_SUB(@month, INTERVAL 1 MONTH)
-    AND DATE(oi.created_at) < DATE_ADD(@month, INTERVAL 1 MONTH)),
+    AND DATE(oi.created_at) < DATE_ADD(@month, INTERVAL 1 MONTH)
+    AND oi.created_at <= @as_of),
 medians AS (
   SELECT *,
          PERCENTILE_CONT(ship_minutes, 0.5) OVER (PARTITION BY month) AS ship_median,
@@ -62,7 +64,8 @@ GROUP BY month
 CENTERS_SQL = f"""
 WITH items AS ({ITEMS}
   WHERE DATE(oi.created_at) >= @month
-    AND DATE(oi.created_at) < DATE_ADD(@month, INTERVAL 1 MONTH)),
+    AND DATE(oi.created_at) < DATE_ADD(@month, INTERVAL 1 MONTH)
+    AND oi.created_at <= @as_of),
 by_center AS (
   SELECT i.*, ii.product_distribution_center_id AS center_id,
          PERCENTILE_CONT(i.ship_minutes, 0.5)
@@ -78,7 +81,7 @@ SELECT dc.name,
 FROM by_center AS b
 JOIN `{DS}.distribution_centers` AS dc ON dc.id = b.center_id
 GROUP BY dc.name
-ORDER BY shipped DESC, dc.name
+ORDER BY COUNTIF(b.shipped) DESC, dc.name  -- not the alias: b.shipped is a BOOL column
 """
 
 

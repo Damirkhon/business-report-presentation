@@ -198,7 +198,7 @@ def _expect(raw: object, where: str) -> Expect:
 
     call = _call(raw["call"], f"{where}.call", allow_first=True) if "call" in raw else None
     call_any_raw = raw.get("call_any", [])
-    if not isinstance(call_any_raw, list) or len(call_any_raw) == 1:
+    if not isinstance(call_any_raw, list) or ("call_any" in raw and len(call_any_raw) < 2):
         raise CaseError(f"{where}.call_any: must list two or more calls (one is just `call`)")
     call_any = tuple(_call(c, f"{where}.call_any", allow_first=False) for c in call_any_raw)
     no_call_raw = raw.get("no_call", [])
