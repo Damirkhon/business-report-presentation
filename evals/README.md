@@ -50,6 +50,7 @@ local Ollama.
 |---|---|---|---|---|
 | 2026-12-03 | qwen3.5:4b | Phase 2 prompt (`212e469`) | 92/114 = 81% · 7.5 min | `missing-month` 22%: picks November. `unknown-type` 0%: makes a Business Review for "churn analysis" and says the churn deck started. `redo` 0%: checks the status and asks, so with the harness `[y/N]` the user confirms twice. `already-running` 50%: says "has started" after the error |
 | 2026-12-03 | qwen3.5:4b | report types in the prompt + 4 rules (`859552d`) | 111/114 = 97% · 6.5 min | every target case at 100% except `missing-month` 67%: "I need a business review" still picks November (3/3). No case lost runs, so the change shipped |
+| 2026-12-03 | qwen3.5:9b | same as above (`d585feb`) | 105/114 = 92% · 18.4 min | `month-december` 0%: ignores the month table and treats "December" as 2026-12, then asks or offers November. `redo` 50%: asks for confirmation itself. Better than 4b at `missing-month` (100%). Raw score 96/114: the `list-types` case still required the tool call although the types are in the prompt now; case fixed, 9/9 on both models after |
 
 ### What moved the numbers
 
@@ -71,3 +72,11 @@ local Ollama.
   ("I need the September report", "last month's business review") that can mean *find* as well
   as *make*. The model checked the status and offered to generate, which is fair. They were
   reworded to ask clearly for a new report.
+- **Bigger isn't better here.** `qwen3.5:9b` scored lower (92% vs 97%) and is about 3× slower
+  (≈10–14 s vs ≈3–4 s per action). It is better at asking for a missing month, but trusts its
+  own idea of "December" over the table it was given. The prompt was tuned on 4b, so part of the
+  gap is overfitting to 4b. `qwen3.5:4b` stays the default.
+- **A prompt change can make a case's expectation wrong.** Once the types were in the prompt,
+  "what reports can you make?" no longer needed a tool. The 9b answered directly and failed a
+  case that expected `list_report_types`. Cases should check the outcome, not a route the
+  prompt made optional.

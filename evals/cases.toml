@@ -10,7 +10,9 @@ say = [
   "which report types are available?",
   "what kinds of decks can you build?",
 ]
-expect.call = "list_report_types"
+# The prompt lists the types (D10), so answering without list_report_types is fine too.
+expect.reply_has = ["business review"]
+expect.no_call = ["generate_report"]
 
 [[case]]
 id = "recent"
