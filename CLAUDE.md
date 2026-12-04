@@ -39,6 +39,7 @@ never import `pipeline`, `db` or `agent/`.
 | `agent/jobs.py` | `JobRunner`: background `execute_run`, one notification per run |
 | `agent/loop.py` | `run_agent`: system prompt (month table computed in code), step limit, history trim |
 | `agent/cli.py` | Terminal chat: `python -m agent.cli` |
+| `slack_app.py` | Slack bot (Socket Mode): mentions in allow-listed channels + DMs, Yes/No buttons for D5, per-thread conversations in memory (1 h TTL) |
 | `tests/`, `evals/` | pytest suite; model-behaviour evals (not part of pytest) |
 
 Flat modules at the repo root, imported bare (`import db`, `from reports import REPORTS`).
@@ -65,7 +66,7 @@ No `src/`, no installable package.
 - **Logging**: `logging.getLogger(__name__)` in modules; `print` only for CLI output and
   `__main__` debug blocks.
 - **Config & secrets**: env vars only (`DATABASE_URL`, `SHEET_ID`, `<KEY>_TEMPLATE_ID`,
-  `OLLAMA_URL`, `AGENT_MODEL`, `AGENT_BASE_URL`, `AGENT_LOG_FILE`, later `SLACK_*`). `.env` and `client_secret*.json` are git- and
+  `OLLAMA_URL`, `AGENT_MODEL`, `AGENT_BASE_URL`, `AGENT_LOG_FILE`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_ALLOWED_CHANNELS` = comma-separated channel IDs). `.env` and `client_secret*.json` are git- and
   docker-ignored; never read, print or commit them.
 
 ## Commands
@@ -76,6 +77,8 @@ docker compose up -d db          # local Postgres (schema.sql applied on first s
 docker compose exec -T db psql -U mbr -d mbr < migrations/NNN_name.sql
 uv run python main.py mbr 2026-10-01
 uv run python -m agent.cli       # chat with slider-agent (needs Ollama running)
+uv run python slack_app.py       # slider-agent in Slack (needs Ollama + SLACK_* env; bot must be
+                                 # invited to a channel to hear mentions there)
 make format                      # ruff format + ruff --fix
 make check                       # format check + lint + mypy (must be clean)
 make test-unit                   # tests without Docker/network
@@ -90,7 +93,8 @@ make evals                       # model evals vs local Ollama; ARGS="--case ID 
   (`insights.call_llm`, `pipeline.create_deck`, `report_type.build`, …).
 - `tests/unit/` — pure logic, no I/O. `tests/integration/` — real Postgres via
   testcontainers, marked `@pytest.mark.docker`. `tests/agent/` — agent loop with a scripted
-  fake LLM (turns built through `agent.llm.parse_completion`).
+  fake LLM (turns built through `agent.llm.parse_completion`). `tests/slack/` — `slack_app.py`
+  with a fake Slack client that records posts, message updates and ephemeral notices.
 - Before trusting a prompt or tool-schema change, run it against the real model too (the
   scripted fake can't tell you how qwen behaves) — and add the case to `evals/`.
 - How well the model picks tools is measured by `evals/`, not asserted in pytest. After a

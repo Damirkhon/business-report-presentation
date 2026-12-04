@@ -52,7 +52,9 @@ Decisions made for this spec:
 **FR-3 Slack transport** (`slack_app.py`, `slack-bolt` `AsyncApp` + `AsyncSocketModeHandler`)
 - **Events:**
   - `app_mention` in a channel on `SLACK_ALLOWED_CHANNELS` (comma-separated IDs). Mentions
-    elsewhere get one short "not enabled in this channel" reply in the thread.
+    elsewhere get one short "not enabled in this channel" reply in the thread. This only
+    works in channels the bot is a member of: Slack sends no event from the others (found in
+    task 5).
   - `message` in a DM (`channel_type == "im"`).
 - **Ignored:**
   - messages from bots, including itself, and edits (any `subtype`);
