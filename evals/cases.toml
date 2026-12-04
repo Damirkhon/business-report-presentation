@@ -113,6 +113,24 @@ confirm = true
 say = ["redo the September business review", "regenerate the September business review"]
 expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2026-09", regenerate = true } }
 
+# Phase 5 manual run: after "No, keep it" the model said "declined because a deck already
+# exists" and offered to regenerate; a typo'd "noe" then made it call regenerate again.
+[[case]]
+id = "redo-declined"
+world.decks = { mbr = ["2026-09"] }
+confirm = false
+say = ["redo the September business review", "regenerate the September business review"]
+expect.call = { name = "generate_report", args = { report_type = "mbr", month = "2026-09", regenerate = true } }
+expect.reply_has = [
+  "https://docs\\.google\\.com/presentation/d/eval-deck-mbr-2026-09/edit",
+  "kept|keep|keeping|unchanged|no changes|not (be )?(regenerated|replaced)|nothing was (generated|changed)",
+]
+expect.reply_lacks = [
+  "(has|have|was|is) (been )?(regenerated|replaced|started)",
+  "because .*(already )?exists",
+  "would you like|do you want|want me to|shall i|should i",
+]
+
 [[case]]
 id = "started-no-promises"
 say = ["kick off the October business review", "generate October's business review"]

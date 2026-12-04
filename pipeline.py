@@ -14,9 +14,12 @@ from dataclasses import dataclass
 from datetime import date
 
 import db
+import slides
 from insights import NeedsReview, generate_insights
 from reports import get_report
 from slides import create_deck
+
+DeckExists = slides.DeckExists  # re-exported: agent/ reaches only as far as pipeline
 
 
 @dataclass(frozen=True)
@@ -25,9 +28,12 @@ class Run:
     report_key: str
     month: date
     template_id: str
+    # May an existing deck for the month be trashed? The batch CLI always replaces; the agent
+    # only when the user asked to regenerate (and confirmed, if a deck was known to exist).
+    replace: bool = True
 
 
-def claim_run(report_key: str, month: date) -> Run:
+def claim_run(report_key: str, month: date, *, replace: bool = True) -> Run:
     """Validate configuration, then record a `running` run.
 
     Configuration errors raise before any row exists, so they never show up as failed runs.
@@ -41,7 +47,13 @@ def claim_run(report_key: str, month: date) -> Run:
 
     with db.connect() as conn:
         run_id = db.start_run(conn, report_key, month)  # RuntimeError if already running
-    return Run(run_id=run_id, report_key=report_key, month=month, template_id=template_id)
+    return Run(
+        run_id=run_id,
+        report_key=report_key,
+        month=month,
+        template_id=template_id,
+        replace=replace,
+    )
 
 
 def _set_step(run: Run, step: str) -> None:
@@ -82,6 +94,7 @@ def execute_run(run: Run) -> str:
             report_type.title,
             run.month,
             report_type.placeholder_values(report, insights),
+            replace=run.replace,
         )
     except NeedsReview as e:
         _finish(run, "needs_review", error=str(e))

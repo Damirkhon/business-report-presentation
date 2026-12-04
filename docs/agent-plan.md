@@ -18,8 +18,8 @@ reasoning behind it.
 | 2 Agent core in the terminal | `feature/p2-agent-core` | ✅ done |
 | 3 Agent evals | `feature/p3-agent-evals` | ✅ done |
 | 4 Second report type (ops) | `feature/p4-ops-report` | ✅ done |
-| 5 Slack | `feature/p5-slack` | ⏭ next |
-| 6 Optional extensions | one branch each | — |
+| 5 Slack | `feature/p5-slack` | ✅ done |
+| 6 Optional extensions | one branch each | ⏭ next (optional) |
 
 Phase 0 delivered: secrets ignored in git and Docker; `schema.sql` matches the
 `report_type` migration; one dependency source (`pyproject.toml` + `uv.lock`, dev group);
@@ -101,8 +101,10 @@ minute inside a tool call, and the Slack reply arrives as a new message in the t
 **D5. Human confirmation is enforced in code, not in the prompt.**
 If a succeeded deck already exists, `generate_report` returns
 `{"status": "exists", "deck_url": ...}`. Regenerating requires `regenerate=True`, and
-the *harness* (not the model) asks the human: `input("y/n")` in the REPL, a Yes/No
-button in Slack. A 4B model told "ask before regenerating" will sometimes not ask;
+the *harness* (not the model) asks the human: `input("y/n")` in the REPL, Yes/No
+buttons in Slack that only the requester can press (no answer in 120 s = no). The run itself
+is claimed with `replace=regenerate`, so a plain request never trashes a deck, even one that
+appears while the request is being handled. A 4B model told "ask before regenerating" will sometimes not ask;
 code always does.
 
 **D6. The model chooses, the code validates.** `report_type` is an enum built
@@ -265,9 +267,9 @@ It did not hold for agent behaviour (`evals/README.md`):
 The data has future-dated events, so ops counts events only up to the build time
 (`data_as_of`). Eval results: 95% with one type, 94% with two (`evals/README.md`).
 
-### Phase 5 — Slack (`feature/p5-slack`, SPEC first)
+### Phase 5 — Slack (`feature/p5-slack`, SPEC first) ✅
 1. Free Slack workspace; app with Socket Mode, scopes `app_mentions:read`, `chat:write`,
-   `channels:history`. `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` in `.env`.
+   `im:history`, `reactions:write` (manifest in the Phase 5 spec). `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` in `.env`.
 2. `slack_app.py`: `AsyncApp` + `AsyncSocketModeHandler` (`slack-bolt`, `aiohttp`).
 3. `@app.event("app_mention")`: Bolt acks for you — never block the loop; strip the mention;
    conversation key = `thread_ts or ts`; ignore retries (`event_id` seen) and bot messages;
@@ -281,6 +283,21 @@ The data has future-dated events, so ops counts events only up to the build time
 
 **Done when:** a mention in a channel gets an immediate acknowledgement and, a minute
 later, the deck link in the same thread; two users asking at once both get correct answers.
+
+*Delivered:* spec at `docs/features/slack/SPEC.md`. `slack_app.py` is the second transport;
+`agent/` gained only `SerializedLLM` and a per-run `notify` on `JobRunner.submit`, so the core
+stayed transport-agnostic. Two open items from Phase 2 were closed:
+- **Unconfirmed replace:** runs are claimed with `replace=regenerate`, and `slides.create_deck`
+  raises `DeckExists` instead of trashing when replace isn't allowed.
+- **Concurrent turns:** there is one lock per conversation.
+
+What the manual run in a real workspace showed:
+- Slack only sends mentions from channels the bot is a member of, so the "not enabled here"
+  notice only reaches channels the bot was invited to.
+- After "No, keep it", 4b claimed the deck "has been regenerated". One prompt rule and the
+  `redo-declined` case fixed it.
+
+Evals: 156/165 = 95% (`evals/README.md`).
 
 ### Phase 6 — Optional extensions
 - **MCP server** over the same `agent/tools.py` (`FastMCP`), connected to Claude Desktop.

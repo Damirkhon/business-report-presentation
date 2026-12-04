@@ -6,6 +6,7 @@ All DB and pipeline calls are blocking, so they run in a worker thread (CLAUDE.m
 """
 
 import asyncio
+import dataclasses
 import inspect
 import logging
 from collections.abc import Awaitable, Callable
@@ -91,6 +92,26 @@ def _query[T](fn: Callable[..., T], *args: Any) -> T:
         return fn(conn, *args)
 
 
+def _claim(key: str, month: date, replace: bool, confirmed: str | None) -> pipeline.Run:
+    """Claim the run; allow replacing only the deck the user confirmed (or none was known).
+
+    The check and the confirmation happen before the claim, and a confirmation can wait two
+    minutes: another user's run may finish meanwhile with a new deck nobody agreed to trash.
+    Once claimed, no other run for this month can start, so re-checking here is final.
+    """
+    run = pipeline.claim_run(key, month, replace=replace)
+    if replace:
+        try:
+            latest = _query(db.latest_succeeded, key, month)
+            changed = (latest["deck_id"] if latest is not None else None) != confirmed
+        except Exception:  # the run is claimed now: never raise, take the safe side instead
+            log.warning("re-check before replacing failed; not replacing", exc_info=True)
+            changed = True
+        if changed:
+            run = dataclasses.replace(run, replace=False)  # the run then fails with DeckExists
+    return run
+
+
 def _iso(value: date | datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
@@ -151,6 +172,7 @@ async def generate_report(
     base = {"report_type": key, "month": f"{m:%Y-%m}"}
 
     existing = await asyncio.to_thread(_query, db.latest_succeeded, key, m)
+    confirmed = existing["deck_id"] if existing is not None else None
     if existing is not None:
         url = deck_url(existing["deck_id"])
         if not regenerate:
@@ -170,7 +192,9 @@ async def generate_report(
                 "note": "The user chose to keep the existing deck; nothing was generated.",
             }
 
-    run = await asyncio.to_thread(pipeline.claim_run, key, m)  # "already running" raises
+    # replace=regenerate: a plain request never trashes a deck, even one that appears while
+    # this run is working (another user's run); a known deck was confirmed above (D5).
+    run = await asyncio.to_thread(_claim, key, m, regenerate, confirmed)  # may raise "running"
     ctx.jobs.submit(run)
     return {
         **base,

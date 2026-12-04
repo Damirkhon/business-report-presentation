@@ -4,6 +4,7 @@
 OpenAI-compatible `/v1` endpoint; any compatible server works by changing `AGENT_BASE_URL`.
 """
 
+import asyncio
 import json
 import os
 from dataclasses import dataclass, field
@@ -78,6 +79,24 @@ def parse_completion(completion: ChatCompletion) -> AssistantTurn:
     if raw_calls:
         history_message["tool_calls"] = raw_calls
     return AssistantTurn(content=content, tool_calls=tuple(calls), message=history_message)
+
+
+class SerializedLLM:
+    """Lets one `chat` call through at a time (Slack: many conversations, one local model).
+
+    The lock is held per model call, not per agent turn, so turns from different conversations
+    interleave between steps and nobody waits for another user's whole turn or confirmation.
+    """
+
+    def __init__(self, llm: LLM) -> None:
+        self._llm = llm
+        self._lock = asyncio.Lock()
+
+    async def chat(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> AssistantTurn:
+        async with self._lock:
+            return await self._llm.chat(messages, tools)
 
 
 class OpenAICompatLLM:

@@ -7,6 +7,7 @@ import pytest
 import pipeline
 from insights import Insights, NeedsReview
 from reports import REPORTS
+from slides import DeckExists
 
 pytestmark = pytest.mark.docker
 
@@ -20,6 +21,7 @@ class Calls:
         self.build: list[date] = []
         self.insights: list[tuple] = []
         self.deck: list[tuple] = []
+        self.replace: list[bool] = []  # create_deck's `replace` keyword, per call
 
 
 @pytest.fixture
@@ -38,9 +40,16 @@ def stubs(database_url: str, monkeypatch: pytest.MonkeyPatch) -> Calls:
         return INSIGHTS
 
     def create_deck(
-        template_id: str, report_key: str, title: str, month: date, values: dict[str, str]
+        template_id: str,
+        report_key: str,
+        title: str,
+        month: date,
+        values: dict[str, str],
+        *,
+        replace: bool,  # no default: execute_run must always say whether to replace
     ) -> str:
         calls.deck.append((template_id, report_key, title, month, values))
+        calls.replace.append(replace)
         return "deck-xyz"
 
     monkeypatch.setattr(mbr, "build", build)
@@ -80,14 +89,56 @@ def test_seams_receive_expected_arguments(stubs: Calls) -> None:
     assert stubs.build == [OCT]
     assert stubs.insights == [({"facts_of": "REPORT"}, mbr.title, mbr.llm_guidance, 2026)]
     assert stubs.deck == [(TEMPLATE, "mbr", mbr.title, OCT, {"headline": "h"})]
+    assert stubs.replace == [True]  # AC-1.3: the batch CLI path still replaces
 
 
 def test_claim_run_returns_run_and_records_running(stubs: Calls, conn: psycopg.Connection) -> None:
     run = pipeline.claim_run("mbr", OCT)
 
-    assert run == pipeline.Run(run_id=run.run_id, report_key="mbr", month=OCT, template_id=TEMPLATE)
+    assert run == pipeline.Run(
+        run_id=run.run_id, report_key="mbr", month=OCT, template_id=TEMPLATE, replace=True
+    )
     assert runs(conn) == [("mbr", OCT, "running", "started", None, None, None)]
     assert stubs.build == []  # claiming does no slow work
+
+
+def test_claim_run_records_replace_false(stubs: Calls, conn: psycopg.Connection) -> None:
+    run = pipeline.claim_run("mbr", OCT, replace=False)
+    assert run.replace is False
+    assert runs(conn) == [("mbr", OCT, "running", "started", None, None, None)]
+
+
+@pytest.mark.parametrize("replace", [True, False])
+def test_execute_run_passes_replace_to_create_deck(
+    stubs: Calls, conn: psycopg.Connection, replace: bool
+) -> None:
+    run = pipeline.claim_run("mbr", OCT, replace=replace)
+    assert pipeline.execute_run(run) == "deck-xyz"
+    assert stubs.replace == [replace]
+    assert runs(conn)[0][2:5] == ("succeeded", "slides", "deck-xyz")
+
+
+def test_deck_exists_marks_failed_and_reraises(
+    stubs: Calls, conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    message = "A Monthly deck for October 2026 already exists; ask to regenerate it to replace it"
+
+    def exists(*args: Any, **kwargs: Any) -> str:
+        raise DeckExists(message)
+
+    run = pipeline.claim_run("mbr", OCT, replace=False)
+    with monkeypatch.context() as m:
+        m.setattr(pipeline, "create_deck", exists)
+        with pytest.raises(DeckExists, match="already exists"):
+            pipeline.execute_run(run)
+
+    [(_, _, status, step, deck_id, error, finished_at)] = runs(conn)
+    assert (status, step, deck_id) == ("failed", "slides", None)
+    assert error == repr(DeckExists(message))
+    assert message in error
+    assert finished_at is not None
+    # the month is free again: a later run can claim it
+    assert pipeline.run_report("mbr", OCT) == "deck-xyz"
 
 
 def test_claim_twice_is_already_running(stubs: Calls, conn: psycopg.Connection) -> None:
