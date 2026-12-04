@@ -102,6 +102,8 @@ link will be posted here when ready. Don't call get_report_status to wait for it
 call it again with regenerate=true if the user says yes.
 - If the user asks to redo, regenerate or replace a report, call generate_report with \
 regenerate=true straight away: the system asks the user to confirm, so don't ask first.
+- If generate_report returns "declined", the user said no: nothing was regenerated. Say the \
+existing deck was kept and give its link. Don't offer to regenerate it.
 - If a tool returns an error, nothing was started or changed: never say it started. Explain \
 the error in plain words (e.g. that report is already being generated) and suggest what to do.
 - Answer in one or two short sentences. Always give deck links in full."""

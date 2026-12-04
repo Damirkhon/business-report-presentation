@@ -81,7 +81,27 @@ grades `list-types` as it was before `ops` existed, since the case now also expe
 "operations". **Earlier numbers:** the baseline was first reported as 111/114 = 97%. That
 grade counted the three 2025-12 lookups as passes because the reply text was right.
 
+### Phase 5: Slack
+
+The Slack transport doesn't touch the prompt or tools, so the suite was re-run as is. The
+manual Slack run then showed a gap: after "No, keep it" the model said the request was
+"declined because a deck already exists" and offered to regenerate. A typo'd "noe" then made it
+call regenerate again; the buttons caught it. New case `redo-declined` (the harness answers no):
+25 cases, 165 runs.
+
+| date | prompt | overall | not at 100% |
+|---|---|---|---|
+| 2026-12-04 | Phase 4 (`fb143b3`), before `redo-declined` | 150/159 = 94% · 7.8 min | `ambiguous-type` 0%, `missing-month` 67% |
+| 2026-12-04 | Phase 4, `redo-declined` only | 0/6 | every reply: "has been **regenerated**", then "would you like me to regenerate it again?" |
+| 2026-12-04 | **+ "after declined: say it was kept, don't offer to regenerate" (`fb143b3+dirty`)** | **156/165 = 95% · 6.5 min** | `ambiguous-type` 0%, `missing-month` 67% (unchanged) |
+
 ### What moved the numbers
+
+- **Say what a refusal means.** The tool result already had a `note` ("The user chose to keep
+  the existing deck; nothing was generated"), and 4b still said "regenerated". One prompt
+  rule naming the `declined` status took `redo-declined` from 0/6 to 6/6, and no other case
+  moved. The Slack run had misread the cause; the eval showed the reply was worse than that: a
+  false claim of work done.
 
 - **Facts in the prompt beat tool calls (D10 again).** Listing the report types from the
   registry fixed `unknown-type` (0 → 100%). The model had been calling `list_report_types`,
