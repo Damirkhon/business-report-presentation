@@ -19,7 +19,11 @@ reasoning behind it.
 | 3 Agent evals | `feature/p3-agent-evals` | ✅ done |
 | 4 Second report type (ops) | `feature/p4-ops-report` | ✅ done |
 | 5 Slack | `feature/p5-slack` | ✅ done |
-| 6 Optional extensions | one branch each | ⏭ next (optional) |
+| 6 CI | `feature/p6-ci` | ⏭ next |
+| 7 MCP server | `feature/p7-mcp-server` | planned |
+| 8 Observability | `feature/p8-observability` | planned |
+| 9 Persistent conversations | `feature/p9-persistent-conversations` | planned |
+| 10 Production shape | `feature/p10-production` | planned |
 
 Phase 0 delivered: secrets ignored in git and Docker; `schema.sql` matches the
 `report_type` migration; one dependency source (`pyproject.toml` + `uv.lock`, dev group);
@@ -31,7 +35,7 @@ Then the project tooling: `CLAUDE.md`, `.claude/` (git-branch guard and format h
 ### Every phase follows the same loop
 
 1. `/new-feature p<N> <slug>` — branch off the latest `main`.
-2. Phases 2 and 5 (the big ones): `/plan-feature` first → `docs/features/<slug>/SPEC.md`.
+2. The big phases (2, 5, 7, 9, 10): `/plan-feature` first → `docs/features/<slug>/SPEC.md`.
    Smaller phases use the "Done when" below as their spec.
 3. Implement in small commits. **Tests ship in the same phase** (D9), written with or by
    the `test-author` agent.
@@ -299,14 +303,82 @@ What the manual run in a real workspace showed:
 
 Evals: 156/165 = 95% (`evals/README.md`).
 
-### Phase 6 — Optional extensions
-- **MCP server** over the same `agent/tools.py` (`FastMCP`), connected to Claude Desktop.
-- **Persistent conversations**: `agent_messages` table keyed by thread.
-- **Production shape**: bot on Cloud Run; pipeline as a Cloud Run Job via Pub/Sub; the job
-  posts back to Slack using `channel`/`thread_ts` stored on the run row.
-- **Observability**: structured logs with `run_id` and `thread_ts`; per-conversation
-  tool-call traces.
-- **CI**: GitHub Actions running `make check` and `make test` on every PR.
+Phases 6–10 extend the working system. The order is deliberate: CI first so every later PR
+is checked; observability and persistent conversations before production, because
+production needs both (logs you can search, and state that survives a restart or a second
+instance).
+
+### Phase 6 — CI (`feature/p6-ci`)
+1. `.github/workflows/ci.yml` on every pull request into `main` and on pushes to `main`:
+   install uv, `uv sync --frozen`, then `make check` and `make test`. Ubuntu runners have
+   Docker, so the testcontainers Postgres tests run as they do locally.
+2. No secrets: tests never call BigQuery, Google APIs, Ollama or Slack (`CLAUDE.md` §
+   Testing). If a test needs one, the test is wrong. `make evals` stays local (needs Ollama).
+3. Cache the uv download cache keyed on `uv.lock`.
+4. Branch protection on `main` (GitHub settings, by hand): require the CI check to pass.
+
+**Done when:** a PR shows a green check from `make check` + `make test`, a PR with a lint
+error or failing test shows red, and `main` can't be merged into while it's red.
+
+### Phase 7 — MCP server (`feature/p7-mcp-server`, SPEC first)
+1. `mcp_server.py`: a third transport. `FastMCP` (stdio) exposes the same tools as
+   `agent/tools.py`; schemas and validation are reused, not copied. Claude Desktop is the
+   client (config snippet in the spec).
+2. The model is the client's (Claude), not qwen, so `agent/loop.py` and the system prompt
+   aren't used. Tool descriptions must carry what the prompt rules say today (month table,
+   report types, what "declined" and "exists" mean).
+3. Confirmation (D5) stays harness-enforced: `regenerate=true` asks the user through MCP
+   elicitation; a client without elicitation gets `declined`, never a silent replace.
+4. Notifications: MCP has no "post in thread later", so a started run returns its run id and
+   `get_report_status` gives the link. Background jobs use the shared `JobRunner`.
+5. Tests: tools listed with the right schemas; a call validates and returns the same
+   result as `execute_tool`; `regenerate` without confirmation declines.
+
+**Done when:** in Claude Desktop, "make the ops report for October" starts a run, "is it
+done?" returns the deck link, and "redo it" asks before replacing.
+
+### Phase 8 — Observability (`feature/p8-observability`)
+1. Structured (JSON) logs behind a flag (`LOG_FORMAT=json`); plain text stays the default
+   locally.
+2. Context fields set once via `contextvars`, so every log line in a request carries them:
+   `conversation` (Slack channel + thread, or `cli`/`mcp`), `run_id` once a run is claimed,
+   `report_type`, `month`.
+3. One trace record per agent turn: user text length, each tool call with arguments, result
+   status and duration, model latency, step count. No message text or tokens in logs.
+4. The pipeline logs its steps (BigQuery, insights, Slides) with `run_id` and duration.
+5. Tests: context fields reach records (caplog); a turn emits exactly one trace record.
+
+**Done when:** grepping one `run_id` (or one Slack thread) in the log shows the whole path
+from the user's message to the deck link, with timings per step.
+
+### Phase 9 — Persistent conversations (`feature/p9-persistent-conversations`, SPEC first)
+1. `agent_messages` table keyed by conversation (transport + channel + thread), one row per
+   message in order; `migrations/NNN_agent_messages.sql` and `schema.sql`, kept equivalent.
+2. `ConversationStore` reads and writes through it (`asyncio.to_thread`); the per-
+   conversation lock stays in memory. History is still trimmed by `MAX_HISTORY`; old rows are
+   deleted after a retention period.
+3. Store the Slack `channel`/`thread_ts` on the run row, so a run's notification target
+   doesn't depend on process memory (Phase 10 needs this).
+4. Pending Yes/No confirmations stay in memory: after a restart the buttons answer "expired".
+5. Tests: store round trip against real Postgres (testcontainers); a conversation survives
+   a new `Deps`/store instance.
+
+**Done when:** restart the bot, reply in an existing thread, and the agent still knows the
+earlier messages ("redo it" redoes the right report).
+
+### Phase 10 — Production shape (`feature/p10-production`, SPEC first)
+1. Bot on Cloud Run: Socket Mode needs an always-on instance (min instances 1, CPU always
+   allocated). Secrets in Secret Manager; Postgres on Cloud SQL.
+2. Pipeline as a Cloud Run Job: the bot claims the run and publishes to Pub/Sub; the job
+   executes it and posts the result back to Slack using the `channel`/`thread_ts` on the run
+   row (Phase 9). A bot restart no longer loses a run or its notification.
+3. The model: Ollama doesn't come with Cloud Run. Decide in the spec between a GPU Cloud Run
+   service with Ollama and a hosted OpenAI-compatible endpoint (`AGENT_BASE_URL`); re-run
+   `make evals` on whatever is chosen.
+4. Deploy from CI (Phase 6) on merge to `main`, or by hand at first.
+
+**Done when:** a mention in Slack produces a deck with no laptop involved, and restarting the
+bot mid-run still delivers the link to the thread.
 
 ---
 
@@ -317,8 +389,8 @@ agent/          llm.py · tools.py · jobs.py · loop.py · cli.py
 slack_app.py    Slack transport
 pipeline.py     claim_run / execute_run / run_report
 reports/        registry + report types (mbr, ops, …)
-evals/          cases.yaml · run.py · README.md
-tests/          unit/ · integration/ · agent/
+evals/          cases.toml · run.py · README.md
+tests/          unit/ · integration/ · agent/ · slack/
 migrations/     001_init.sql · 002_report_type.sql · …
 docs/           agent-plan.md · features/<slug>/SPEC.md
 .claude/        agents · commands · hooks · settings.json
@@ -338,7 +410,7 @@ entry points over the same core.
 - **Ollama contention.** The agent and the insights step share one local model; the
   semaphore keeps it to one report at a time.
 - **Restart mid-run.** In-process jobs die with the bot; stale-run cleanup marks them
-  failed after 30 min, but nobody is notified. Phase 6's job-based design fixes it.
+  failed after 30 min, but nobody is notified. Phase 10's job-based design fixes it.
 - **Dataset dates.** `thelook_ecommerce` is synthetic and keeps moving; decide in Phase 2
   whether `parse_month` rejects months before the data starts.
 - **Prompt injection.** The tool surface is four narrow, validated functions and

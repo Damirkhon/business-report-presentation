@@ -110,7 +110,7 @@ imports `pipeline`, `db`, `reports`, `slides.deck_url`; nothing below imports `a
 - **Failure modes:** Ollama down → loop returns "model unavailable" text, REPL continues;
   DB down → tool `{error}`; pipeline failure → failure notification + `failed` row;
   quitting mid-run → waits; Ctrl-C while waiting abandons, the worker thread can't be
-  interrupted and the row is left to stale cleanup (known limitation, fixed by Phase 6 jobs).
+  interrupted and the row is left to stale cleanup (known limitation, fixed by Phase 10 jobs).
   The same applies to a run still *queued* for a job slot when abandoned: it was claimed
   (`running`) but never executes.
 - **Testing** (`tests/agent/`, no Docker, no network): `ScriptedLLM` returning canned
