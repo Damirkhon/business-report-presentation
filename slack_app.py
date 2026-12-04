@@ -19,13 +19,15 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-import pipeline
 from agent.jobs import JobRunner, Notify
 from agent.llm import LLM, OpenAICompatLLM, SerializedLLM, ToolCall
 from agent.loop import Conversation, run_agent
 from agent.tools import ToolContext
+
+if TYPE_CHECKING:  # the transport talks to agent/ only (CLAUDE.md layering)
+    import pipeline
 
 log = logging.getLogger(__name__)
 
@@ -178,7 +180,7 @@ class ThreadJobs:
     runner: JobRunner
     notify: Notify
 
-    def submit(self, run: pipeline.Run) -> None:
+    def submit(self, run: "pipeline.Run") -> None:
         self.runner.submit(run, self.notify)
 
 
@@ -281,6 +283,7 @@ class Confirmations:
                         },
                     ],
                 )
+                ts: str = response["ts"]
             except Exception:  # can't ask → the answer is no (D5: never replace unasked)
                 log.exception("could not post confirmation in %s", channel)
                 return False
@@ -290,7 +293,7 @@ class Confirmations:
                 answer, outcome = False, TIMED_OUT
             else:
                 outcome = f"<@{requester}> chose: {YES_LABEL if answer else NO_LABEL}."
-            await self._close(channel, response["ts"], f"{question}\n→ {outcome}")
+            await self._close(channel, ts, f"{question}\n→ {outcome}")
             return answer
         finally:
             self._pending.pop(token, None)
@@ -378,16 +381,17 @@ async def handle_message(body: dict[str, Any], client: SlackClient, deps: Deps) 
         return
     thread = reply_thread(event)
 
+    # First, so the notices below can't be used to make the bot spam a channel either.
+    if not deps.limiter.allow(user):
+        if deps.limiter.should_warn(user):
+            await post(client, channel, thread, RATE_LIMITED)
+        return
     if not is_dm(event) and channel not in deps.allowed_channels:
         await post(client, channel, thread, NOT_ENABLED)
         return
     text = strip_mention(event.get("text", ""), deps.bot_user_id)
     if not text:
         await post(client, channel, thread, EMPTY_HINT)
-        return
-    if not deps.limiter.allow(user):
-        if deps.limiter.should_warn(user):
-            await post(client, channel, thread, RATE_LIMITED)
         return
 
     try:
@@ -435,7 +439,14 @@ def build_app(deps: Deps, bot_token: str) -> Any:
     def spawn(body: dict[str, Any], client: SlackClient) -> None:
         task = asyncio.create_task(handle_message(body, client, deps))
         tasks.add(task)
-        task.add_done_callback(tasks.discard)
+        task.add_done_callback(done)
+
+    def done(task: asyncio.Task[None]) -> None:
+        tasks.discard(task)
+        # handle_message catches turn errors; anything else (a malformed event) is a bug that
+        # would otherwise only show as "Task exception was never retrieved" at GC time.
+        if not task.cancelled() and (e := task.exception()) is not None:
+            log.error("handling an event failed", exc_info=e)
 
     @app.event("app_mention")
     async def on_mention(body: dict[str, Any], client: Any) -> None:

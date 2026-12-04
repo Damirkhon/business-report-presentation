@@ -269,7 +269,7 @@ The data has future-dated events, so ops counts events only up to the build time
 
 ### Phase 5 — Slack (`feature/p5-slack`, SPEC first) ✅
 1. Free Slack workspace; app with Socket Mode, scopes `app_mentions:read`, `chat:write`,
-   `channels:history`. `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` in `.env`.
+   `im:history`, `reactions:write` (manifest in the Phase 5 spec). `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` in `.env`.
 2. `slack_app.py`: `AsyncApp` + `AsyncSocketModeHandler` (`slack-bolt`, `aiohttp`).
 3. `@app.event("app_mention")`: Bolt acks for you — never block the loop; strip the mention;
    conversation key = `thread_ts or ts`; ignore retries (`event_id` seen) and bot messages;

@@ -14,9 +14,12 @@ from dataclasses import dataclass
 from datetime import date
 
 import db
+import slides
 from insights import NeedsReview, generate_insights
 from reports import get_report
 from slides import create_deck
+
+DeckExists = slides.DeckExists  # re-exported: agent/ reaches only as far as pipeline
 
 
 @dataclass(frozen=True)

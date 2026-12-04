@@ -334,6 +334,35 @@ async def test_post_failure_is_no_and_nothing_pending() -> None:
     assert slack.updates == []
 
 
+class NoTsButtons(FakeButtons):
+    """A post that "succeeds" but whose response has no `ts` (e.g. an unexpected shape)."""
+
+    async def chat_postMessage(
+        self,
+        *,
+        channel: str,
+        text: str | None = None,
+        thread_ts: str | None = None,
+        blocks: Any = None,
+    ) -> Any:
+        await super().chat_postMessage(
+            channel=channel, text=text, thread_ts=thread_ts, blocks=blocks
+        )
+        return {"ok": True}
+
+
+async def test_post_response_without_ts_is_no_and_nothing_pending() -> None:
+    slack = NoTsButtons()
+    conf = Confirmations(slack, timeout=TIMEOUT)
+
+    result = await asyncio.wait_for(conf.ask("C1", "T1", "U1", QUESTION), TIMEOUT)
+
+    assert result is False
+    assert conf.pending == 0
+    assert len(slack.posts) == 1
+    assert slack.updates == []
+
+
 async def test_update_failure_still_returns_the_answer() -> None:
     slack = FakeButtons(update_fails=True)
     conf = Confirmations(slack)

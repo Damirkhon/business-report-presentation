@@ -142,14 +142,16 @@ never logged. **NFR-3** No tracebacks or tool errors with internals posted to Sl
   - **Slack disconnect:** Socket Mode reconnects by itself, and events missed meanwhile are
     re-sent by Slack (dedup by `event_id`).
   - **Process restart:** conversations and pending confirmations are lost; running reports
-    are left for stale cleanup, as in the terminal chat (documented).
+    are left for stale cleanup, as in the terminal chat (documented). A question asked before
+    the restart keeps its buttons, and pressing one gets "this question has expired".
   - **A deck appears mid-run without confirmation:** the run is `failed` with "a deck for
     <month> already exists; ask me to regenerate it". The notification says so.
 - **Testing:**
   - pytest with a fake async Slack client recording calls, and `ScriptedLLM` (from
     `tests/agent`) for turns. No network.
   - FR-1 through a fake `AuthorizedSession`.
-  - Evals unchanged (the prompt doesn't change). Run once to confirm 150/159 holds.
+  - Evals: unchanged code scored 150/159. The manual run found the "declined" reply gap, so
+    task 5 added one prompt rule and the `redo-declined` case: 156/165 (`evals/README.md`).
 
 ## Task breakdown
 1. FR-1 (replace only when confirmed) and FR-2 (per-run notify), with tests. This is useful
@@ -188,12 +190,12 @@ Manual scenarios:
   it's already part of? Not now; mentions only.
 
 ## Definition of Done
-- [ ] AC-1.* through AC-5.* covered by passing tests
-- [ ] `make check` clean, `make test` green; evals still 150/159 or better
-- [ ] No changes to `reports/`, `insights.py`
-- [ ] Manual scenarios done in a real workspace; a mention gets 👀 at once and the deck link
+- [x] AC-1.* through AC-5.* covered by passing tests
+- [x] `make check` clean, `make test` green; evals still 150/159 or better (156/165)
+- [x] No changes to `reports/`, `insights.py`
+- [x] Manual scenarios done in a real workspace; a mention gets 👀 at once and the deck link
       about a minute later in the same thread
-- [ ] `CLAUDE.md` (commands, config) and `docs/agent-plan.md` (status, D5) updated
+- [x] `CLAUDE.md` (commands, config) and `docs/agent-plan.md` (status, D5) updated
 
 ## Appendix: Slack app manifest
 In api.slack.com/apps, choose **Create New App → From an app manifest**, pick your workspace,

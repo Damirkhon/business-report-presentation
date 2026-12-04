@@ -6,6 +6,7 @@ No Docker, no network: `pipeline.execute_run` is stubbed. It runs in a worker th
 """
 
 import asyncio
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -96,7 +97,7 @@ async def test_needs_review_notifies_once_without_url(stub_execute: Callable[...
     assert "http" not in text
 
 
-async def test_failure_notifies_once_with_error_and_run_id(
+async def test_failure_notifies_once_with_type_and_run_id_only(
     stub_execute: Callable[..., None],
 ) -> None:
     def fake(run: pipeline.Run) -> str:
@@ -104,13 +105,46 @@ async def test_failure_notifies_once_with_error_and_run_id(
 
     texts = await run_one(stub_execute, fake)
 
+    assert texts == [
+        f"❌ {TITLE} for September 2026 failed (RuntimeError); details are in the log (run 7)"
+    ]
+    assert "bq down" not in texts[0]
+    assert "http" not in texts[0]
+
+
+async def test_failure_message_internals_are_not_posted(
+    stub_execute: Callable[..., None], caplog: pytest.LogCaptureFixture
+) -> None:
+    """NFR-3: the notification may land in a shared Slack thread; the message stays in the log."""
+
+    def fake(run: pipeline.Run) -> str:
+        raise RuntimeError("host=db.internal user=mbr")
+
+    with caplog.at_level(logging.WARNING, logger="agent.jobs"):
+        texts = await run_one(stub_execute, fake)
+
     assert len(texts) == 1
     text = texts[0]
-    assert "failed" in text
-    assert "RuntimeError: bq down" in text
+    assert "RuntimeError" in text
     assert "run 7" in text
-    assert TITLE in text
-    assert "http" not in text
+    assert "db.internal" not in text
+    assert "user=mbr" not in text
+    # The details are not lost: they are in the log, with the traceback.
+    (record,) = [r for r in caplog.records if r.name == "agent.jobs"]
+    assert record.exc_info is not None
+    assert "host=db.internal user=mbr" in str(record.exc_info[1])
+
+
+async def test_deck_exists_notifies_with_its_message(stub_execute: Callable[..., None]) -> None:
+    """DeckExists is written for the user (how to replace the deck), so it is shown."""
+
+    def fake(run: pipeline.Run) -> str:
+        raise pipeline.DeckExists("A deck already exists; ask to regenerate it to replace it.")
+
+    texts = await run_one(stub_execute, fake)
+
+    message = "A deck already exists; ask to regenerate it to replace it."
+    assert texts == [f"❌ {TITLE} for September 2026 not generated: {message} (run 7)"]
 
 
 async def test_unregistered_report_key_still_notifies(stub_execute: Callable[..., None]) -> None:
@@ -133,19 +167,31 @@ async def test_unregistered_report_key_still_notifies(stub_execute: Callable[...
     assert "gone" in texts[0] and "ready" in texts[0]
 
 
-async def test_long_error_is_shortened(stub_execute: Callable[..., None]) -> None:
+async def test_long_deck_exists_message_is_shortened(stub_execute: Callable[..., None]) -> None:
+    def fake(run: pipeline.Run) -> str:
+        raise pipeline.DeckExists("x" * 5000)
+
+    texts = await run_one(stub_execute, fake)
+
+    assert len(texts) == 1
+    text = texts[0]
+    error_part = text.split("not generated: ", 1)[1].rsplit(" (run ", 1)[0]
+    assert error_part.startswith("xxx")
+    assert len(error_part) == MAX_ERROR_CHARS
+    assert error_part.endswith("…")
+    assert text.endswith("(run 7)")
+
+
+async def test_long_generic_error_text_is_not_posted(stub_execute: Callable[..., None]) -> None:
     def fake(run: pipeline.Run) -> str:
         raise RuntimeError("x" * 5000)
 
     texts = await run_one(stub_execute, fake)
 
     assert len(texts) == 1
-    text = texts[0]
-    error_part = text.split("failed: ", 1)[1].rsplit(" (run ", 1)[0]
-    assert error_part.startswith("RuntimeError: xxx")
-    assert len(error_part) <= MAX_ERROR_CHARS
-    assert error_part.endswith("…")
-    assert text.endswith("(run 7)")
+    assert "xxx" not in texts[0]
+    assert len(texts[0]) < MAX_ERROR_CHARS
+    assert texts[0].endswith("(run 7)")
 
 
 async def test_broken_notifier_does_not_escape_and_later_runs_notify(
@@ -205,7 +251,8 @@ async def test_per_run_notify_also_gets_failures(stub_execute: Callable[..., Non
 
     assert default.texts == []
     assert len(thread.texts) == 1
-    assert "RuntimeError: bq down" in thread.texts[0] and "run 5" in thread.texts[0]
+    assert "failed (RuntimeError)" in thread.texts[0] and "run 5" in thread.texts[0]
+    assert "bq down" not in thread.texts[0]
 
 
 # --- AC-4.2: concurrency and responsiveness --------------------------------------------

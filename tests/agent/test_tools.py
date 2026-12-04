@@ -552,3 +552,103 @@ def test_schema_parameters_match_handler_signature(name: str) -> None:
     assert params["required"] == required
     assert set(params["properties"]) == {p.name for p in signature}
     assert params["additionalProperties"] is False
+
+
+# --- _claim: re-check before replacing (regression: a deck nobody confirmed) -----------
+
+
+class SequenceDB:
+    """Replaces `_query` for generate_report: `latest_succeeded` answers in turn; an
+    exception instance in the sequence is raised instead of returned."""
+
+    def __init__(self, *answers: dict[str, Any] | Exception | None) -> None:
+        self.answers = list(answers)
+        self.calls: list[tuple[Callable[..., Any], tuple[Any, ...]]] = []
+
+    def __call__(self, fn: Callable[..., Any], *args: Any) -> Any:
+        self.calls.append((fn, args))
+        assert fn is db.latest_succeeded, f"unexpected db call {fn!r}"
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def deck(deck_id: str) -> dict[str, Any]:
+    return {"id": 3, "deck_id": deck_id, "finished_at": FINISHED}
+
+
+def use_sequence(env: Env, *answers: dict[str, Any] | Exception | None) -> SequenceDB:
+    fake = SequenceDB(*answers)
+    env.monkeypatch.setattr("agent.tools._query", fake)
+    return fake
+
+
+REGEN = {**GEN, "regenerate": True}
+
+
+async def test_deck_appearing_before_claim_is_not_replaced(env: Env) -> None:
+    """No deck when asked (so no confirmation), but another run finished one meanwhile."""
+    fake = use_sequence(env, None, deck("new-deck"))
+    result = await env.call("generate_report", REGEN)
+    assert result["status"] == "started"
+    assert env.confirm.questions == []
+    assert env.claim.calls == [("mbr", SEP, True)]
+    assert [r.replace for r in env.jobs.submitted] == [False]
+    assert len(fake.calls) == 2
+
+
+async def test_confirmed_deck_replaced_by_another_is_not_replaced(env: Env) -> None:
+    use_sequence(env, deck("deck-x"), deck("deck-y"))
+    result = await env.call("generate_report", REGEN)
+    assert result["status"] == "started"
+    assert len(env.confirm.questions) == 1
+    assert deck_url("deck-x") in env.confirm.questions[0]
+    assert [r.replace for r in env.jobs.submitted] == [False]
+
+
+async def test_confirmed_deck_still_latest_is_replaced(env: Env) -> None:
+    fake = use_sequence(env, deck("deck-x"), deck("deck-x"))
+    result = await env.call("generate_report", REGEN)
+    assert result["status"] == "started"
+    assert len(env.confirm.questions) == 1
+    assert env.jobs.submitted == [
+        pipeline.Run(run_id=42, report_key="mbr", month=SEP, template_id="tmpl", replace=True)
+    ]
+    assert fake.calls == [(db.latest_succeeded, ("mbr", SEP))] * 2
+
+
+async def test_no_deck_either_time_may_replace_orphan(env: Env) -> None:
+    use_sequence(env, None, None)
+    result = await env.call("generate_report", REGEN)
+    assert result["status"] == "started"
+    assert env.confirm.questions == []
+    assert [r.replace for r in env.jobs.submitted] == [True]
+
+
+@pytest.mark.parametrize("first", [None, deck("deck-x")])
+async def test_failed_recheck_does_not_replace_and_still_starts(
+    env: Env, caplog: pytest.LogCaptureFixture, first: dict[str, Any] | None
+) -> None:
+    """The run is claimed by then: the tool must not raise (the row would stay `running`
+    with no job), it takes the safe side instead."""
+    use_sequence(env, first, ConnectionError("db is down"))
+    result = await env.call("generate_report", REGEN)
+    assert result["status"] == "started"
+    assert result["run_id"] == 42
+    assert "error" not in result
+    assert [r.replace for r in env.jobs.submitted] == [False]
+    assert any("re-check before replacing failed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("existing", [None, deck("deck-x")])
+async def test_plain_request_does_not_recheck(env: Env, existing: dict[str, Any] | None) -> None:
+    fake = use_sequence(env, existing)  # a second call would fail: the sequence is empty
+    result = await env.call("generate_report", GEN)
+    assert len(fake.calls) == 1
+    if existing is None:
+        assert result["status"] == "started"
+        assert [r.replace for r in env.jobs.submitted] == [False]
+    else:
+        assert result["status"] == "exists"
+        assert env.claim.calls == []

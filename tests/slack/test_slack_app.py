@@ -401,6 +401,31 @@ async def test_rate_limit_eleventh_message_rejected_once_then_resets() -> None:
     assert llm.calls == RATE_LIMIT + 2
 
 
+@pytest.mark.parametrize(
+    ("channel", "text", "notice"),
+    [("C9", "hi", NOT_ENABLED), ("C1", "", EMPTY_HINT)],
+)
+async def test_rate_limit_also_stops_notices(channel: str, text: str, notice: str) -> None:
+    """The limit is checked first: mentions in a disabled channel or empty mentions can't make
+    the bot post without bound either."""
+    clock = FakeClock()
+    llm = ScriptedLLM()
+    slack = FakeSlack()
+    deps = make_deps(llm, clock=clock)
+
+    for i in range(RATE_LIMIT + 1):
+        msg = mention(text, event_id=f"E{i}", channel=channel, ts=f"{i}.0")
+        await handle_message(msg, slack, deps)
+        clock.advance(1)
+
+    assert slack.texts() == [notice] * RATE_LIMIT + [RATE_LIMITED]
+    assert slack.posts[-1] == Posted(channel, f"{RATE_LIMIT}.0", RATE_LIMITED)
+    await handle_message(mention(text, event_id="Elast", channel=channel), slack, deps)
+    assert len(slack.posts) == RATE_LIMIT + 1  # warned once, then silent
+    assert llm.calls == 0
+    assert slack.reactions == []
+
+
 # --- AC-5.1: two conversations at once, model calls serialized -------------------------
 
 

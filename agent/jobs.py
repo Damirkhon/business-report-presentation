@@ -71,9 +71,13 @@ class JobRunner:
                     f"⚠️ {_label(run)} needs review: the generated insights failed validation "
                     f"(run {run.run_id})."
                 )
+            except pipeline.DeckExists as e:  # written for the user: says how to replace it
+                text = f"❌ {_label(run)} not generated: {short(str(e))} (run {run.run_id})"
             except Exception as e:  # execute_run already recorded the failure in report_runs
+                # Only the type: the message can carry internals (API URLs, DB host) and this
+                # text may land in a shared Slack thread (NFR-3). Details: log + report_runs.
                 log.warning("report run %s failed", run.run_id, exc_info=True)
-                text = f"❌ {_label(run)} failed: {short(f'{type(e).__name__}: {e}')} (run {run.run_id})"
+                text = f"❌ {_label(run)} failed ({type(e).__name__}); details are in the log (run {run.run_id})"
             else:
                 text = f"✅ {_label(run)} is ready: {deck_url(deck_id)}"
         try:
