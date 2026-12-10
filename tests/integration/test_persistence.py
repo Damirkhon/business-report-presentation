@@ -245,3 +245,59 @@ async def test_persistence_interrupt_runs(database_url: str, conn: psycopg.Conne
     assert rows == [{"id": run_id, "report_type": "mbr", "month": OCT, "origin": SLACK}]
     assert run_row(conn, run_id)[:2] == ("failed", db.INTERRUPTED)
     assert await interrupt_runs("slack") == []
+
+
+# --- a terminal status is never overwritten ------------------------------------------------
+
+
+def full_row(conn: psycopg.Connection, run_id: int) -> tuple[Any, ...]:
+    row = conn.execute(
+        "SELECT status, step, deck_id, error, finished_at FROM report_runs WHERE id = %s",
+        (run_id,),
+    ).fetchone()
+    assert row is not None
+    return tuple(row)
+
+
+def test_finish_after_interrupt_returns_false_and_keeps_the_row_failed(
+    conn: psycopg.Connection,
+) -> None:
+    """A run's thread outliving a restart must not overwrite the interrupted status."""
+    run_id = db.start_run(conn, "mbr", OCT, SLACK)
+    db.set_step(conn, run_id, "insights")
+    db.interrupt_runs(conn, "slack")
+    status, step, deck_id, error, finished_at = full_row(conn, run_id)
+
+    db.set_step(conn, run_id, "slides")
+    assert db.finish(conn, run_id, "succeeded", deck_id="deck-late") is False
+
+    assert full_row(conn, run_id) == (status, step, deck_id, error, finished_at)
+    assert (status, step, deck_id, error) == ("failed", "insights", None, db.INTERRUPTED)
+
+
+def test_finish_after_interrupt_does_not_clobber_a_retry(conn: psycopg.Connection) -> None:
+    old = db.start_run(conn, "mbr", OCT, SLACK)
+    db.interrupt_runs(conn, "slack")
+    retry = db.start_run(conn, "mbr", OCT, SLACK)
+
+    assert db.finish(conn, old, "failed", error="late") is False
+
+    assert full_row(conn, old)[3] == db.INTERRUPTED
+    assert full_row(conn, retry)[0] == "running"
+    assert db.finish(conn, retry, "succeeded", deck_id="deck-1") is True
+    assert full_row(conn, retry)[:3] == ("succeeded", "started", "deck-1")
+
+
+def test_finish_of_a_running_run_returns_true(conn: psycopg.Connection) -> None:
+    run_id = db.start_run(conn, "mbr", OCT, SLACK)
+    db.set_step(conn, run_id, "slides")
+
+    assert db.finish(conn, run_id, "succeeded", deck_id="deck-1") is True
+
+    assert full_row(conn, run_id)[:4] == ("succeeded", "slides", "deck-1", None)
+    assert db.finish(conn, run_id, "failed", error="again") is False  # already terminal
+    assert full_row(conn, run_id)[:4] == ("succeeded", "slides", "deck-1", None)
+
+
+def test_finish_unknown_run_returns_false(conn: psycopg.Connection) -> None:
+    assert db.finish(conn, 999, "succeeded", deck_id="x") is False

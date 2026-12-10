@@ -10,8 +10,13 @@ from psycopg.types.json import Jsonb
 STALE_MINUTES = int(os.environ.get("STALE_MINUTES", "30"))
 
 
+CONNECT_TIMEOUT = 5  # seconds: an unreachable DB fails fast instead of hanging a reply
+
+
 def connect() -> psycopg.Connection:
-    return psycopg.connect(os.environ["DATABASE_URL"], autocommit=True)
+    return psycopg.connect(
+        os.environ["DATABASE_URL"], autocommit=True, connect_timeout=CONNECT_TIMEOUT
+    )
 
 
 def start_run(
@@ -47,8 +52,9 @@ def start_run(
 
 
 def set_step(conn: psycopg.Connection, run_id: int, step: str) -> None:
+    # Only a running row: one already failed (stale, or interrupted by a restart) stays failed.
     conn.execute(
-        "UPDATE report_runs SET step = %s, updated_at = now() WHERE id = %s",
+        "UPDATE report_runs SET step = %s, updated_at = now() WHERE id = %s AND status = 'running'",
         (step, run_id),
     )
 
@@ -59,16 +65,20 @@ def finish(
     status: str,
     deck_id: str | None = None,
     error: str | None = None,
-) -> None:
-    conn.execute(
+) -> bool:
+    """Record the outcome of a running run. Returns False if the row was no longer `running`
+    (failed as stale, or as interrupted by a restart): a terminal status is never overwritten,
+    so a retry claimed after the interruption stays the only live run for that month."""
+    cur = conn.execute(
         """
         UPDATE report_runs
         SET status = %s, deck_id = %s, error = %s,
             updated_at = now(), finished_at = now()
-        WHERE id = %s
+        WHERE id = %s AND status = 'running'
         """,
         (status, deck_id, error, run_id),
     )
+    return cur.rowcount == 1
 
 
 def latest_run(conn: psycopg.Connection, report_type: str, month: date) -> dict | None:

@@ -77,7 +77,10 @@ def _set_step(run: Run, step: str) -> None:
 
 def _finish(run: Run, status: str, deck_id: str | None = None, error: str | None = None) -> None:
     with db.connect() as conn:
-        db.finish(conn, run.run_id, status, deck_id=deck_id, error=error)
+        if not db.finish(conn, run.run_id, status, deck_id=deck_id, error=error):
+            log.warning(
+                "run %s was no longer running; its %s outcome was not recorded", run.run_id, status
+            )
 
 
 def run_fields(run: Run) -> dict[str, Any]:

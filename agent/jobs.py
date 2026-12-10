@@ -7,6 +7,7 @@ The event loop stays free for other conversations meanwhile.
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import date
 
 import obs
 import pipeline
@@ -19,11 +20,16 @@ log = logging.getLogger(__name__)
 Notify = Callable[[str], Awaitable[None]]
 
 
+def report_label(report_key: str, month: date) -> str:
+    """ "Operations Review for October 2026". Must never raise: it builds the only message the
+    user gets about a run (also the "interrupted by a restart" notice)."""
+    report_type = REPORTS.get(report_key)
+    title = report_type.title if report_type else report_key
+    return f"{title} for {month:%B %Y}"
+
+
 def _label(run: pipeline.Run) -> str:
-    # Must never raise: it builds the only message the user gets about this run.
-    report_type = REPORTS.get(run.report_key)
-    title = report_type.title if report_type else run.report_key
-    return f"{title} for {run.month:%B %Y}"
+    return report_label(run.report_key, run.month)
 
 
 class JobRunner:
@@ -66,7 +72,7 @@ class JobRunner:
 
     async def _run(self, run: pipeline.Run, notify: Notify) -> None:
         # Cancellation (only at shutdown) is not caught: a queued run never starts (its row
-        # stays `running` until stale cleanup); a started run's thread can't be stopped, keeps
+        # stays `running` until the next Slack bot startup fails and reports it, or stale cleanup); a started run's thread can't be stopped, keeps
         # going and records its outcome via execute_run, but sends no notification, and its
         # slot is released early. Acceptable for a process that is exiting.
         with obs.bind(**pipeline.run_fields(run)):  # also on the notification's log lines

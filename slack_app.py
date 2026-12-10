@@ -23,12 +23,11 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
 import obs
-from agent.jobs import JobRunner, Notify
+from agent.jobs import JobRunner, Notify, report_label
 from agent.llm import LLM, OpenAICompatLLM, SerializedLLM, ToolCall
 from agent.loop import MAX_HISTORY, Conversation, run_agent, trim_history
 from agent.persistence import PgConversationRepo, interrupt_runs
 from agent.tools import ToolContext
-from reports import REPORTS
 
 if TYPE_CHECKING:  # the transport talks to agent/ only (CLAUDE.md layering)
     import pipeline
@@ -161,6 +160,13 @@ class ConversationRepo(Protocol):
     async def purge(self, older_than: timedelta) -> int: ...
 
 
+def _valid_history(messages: Any) -> bool:
+    """Stored history we can hand to the model: a list of messages that each have a role."""
+    return isinstance(messages, list) and all(
+        isinstance(m, dict) and isinstance(m.get("role"), str) for m in messages
+    )
+
+
 def storage_key(key: Key) -> str:
     return "slack:" + ":".join(key)
 
@@ -184,7 +190,10 @@ class ConversationStore:
     async def restore(self, key: Key, entry: Entry) -> bool:
         """Load the thread's stored history into a new entry, once. Call under `entry.lock`,
         so two first messages can't load twice. Returns whether this turn may save: False if
-        loading failed (DB down), so a short history never overwrites the stored one."""
+        loading failed (DB down), so a short history never overwrites the stored one.
+
+        Trade-off: turns answered while the load kept failing are replaced by the stored
+        history once a load succeeds (the stored one is the longer, saved record)."""
         if entry.loaded or self._repo is None:
             entry.loaded = True
             return True
@@ -197,8 +206,9 @@ class ConversationStore:
         entry.loaded = True
         if messages is None:
             obs.event(log, "conversation_load", hit="new", messages=0)
-        elif isinstance(messages, list) and all(isinstance(m, dict) for m in messages):
-            entry.conversation.messages = messages
+        elif _valid_history(messages):
+            # Trimmed again so it starts at a user message, as the model API requires.
+            entry.conversation.messages = trim_history(messages, MAX_HISTORY)
             obs.event(log, "conversation_load", hit="db", messages=len(messages))
         else:
             log.warning("stored conversation %s has an unexpected shape; ignoring it", key)
@@ -213,8 +223,9 @@ class ConversationStore:
             await self._repo.save(
                 storage_key(key), trim_history(entry.conversation.messages, MAX_HISTORY)
             )
-        except Exception:
-            log.warning("could not save conversation %s", key, exc_info=True)
+        except Exception as e:  # noqa: BLE001 — logged, but without exc_info (see below)
+            # Type only: a DB error can quote the JSON document, i.e. the user's text.
+            log.warning("could not save conversation %s (%s)", key, type(e).__name__)
 
     async def purge(self, older_than: timedelta) -> int:
         if self._repo is None:
@@ -518,9 +529,11 @@ async def _handle_user_message(
             may_save = False  # run_agent kept nothing from this turn
         finally:
             deps.store.touch(entry)
+        # Reply first, so a slow DB delays only the save. Still under the lock: the next
+        # message in this thread starts after the save, from the saved history.
+        await post(client, channel, thread, reply)
         if may_save:
             await deps.store.save(key, entry)
-    await post(client, channel, thread, reply)
 
 
 # --- app -------------------------------------------------------------------------------
@@ -615,15 +628,22 @@ async def recover(
         log.warning("could not check for interrupted runs", exc_info=True)
         return
     for row in rows:
-        origin = row.get("origin") or {}
-        report = REPORTS.get(row["report_type"])
-        label = f"{report.title if report else row['report_type']} for {row['month']:%B %Y}"
-        with obs.bind(run_id=row["id"], report_type=row["report_type"]):
-            obs.event(log, "run_interrupted", channel=origin.get("channel"))
-        channel = origin.get("channel")
-        if channel:
-            text = INTERRUPTED_NOTICE.format(label=label, run_id=row["id"])
-            await post(client, channel, origin.get("thread_ts"), text)
+        # These rows are already failed: one bad row must not cost the others their notice.
+        try:
+            await _notify_interrupted(client, row)
+        except Exception:
+            log.warning("could not report interrupted run %s", row.get("id"), exc_info=True)
+
+
+async def _notify_interrupted(client: SlackClient, row: dict[str, Any]) -> None:
+    origin = row.get("origin") or {}
+    channel = origin.get("channel")
+    with obs.bind(run_id=row["id"], report_type=row["report_type"]):
+        obs.event(log, "run_interrupted", channel=channel)
+    if channel:
+        label = report_label(row["report_type"], row["month"])
+        text = INTERRUPTED_NOTICE.format(label=label, run_id=row["id"])
+        await post(client, channel, origin.get("thread_ts"), text)
 
 
 async def purge_forever(store: ConversationStore, every: float = PURGE_EVERY) -> None:

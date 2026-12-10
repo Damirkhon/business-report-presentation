@@ -64,6 +64,7 @@ class FakeRepo:
         self.purge_errors: list[Exception] = []  # raised by the next purges, one each
         self.purge_result = 0
         self.load_gate: asyncio.Event | None = None  # load waits for it when set
+        self.save_gate: asyncio.Event | None = None  # save waits for it when set
 
     async def load(self, key: str) -> list[dict[str, Any]] | None:
         self.loads.append(key)
@@ -76,6 +77,8 @@ class FakeRepo:
 
     async def save(self, key: str, messages: list[dict[str, Any]]) -> None:
         self.saves.append((key, copy.deepcopy(messages)))
+        if self.save_gate is not None:
+            await self.save_gate.wait()
         if self.save_error is not None:
             raise self.save_error
         self.data[key] = copy.deepcopy(messages)
@@ -329,6 +332,60 @@ async def test_save_failure_still_replies_and_warns(caplog: pytest.LogCaptureFix
     assert user_texts(repo.data[THREAD]) == ["hi", "again"]
 
 
+async def test_save_failure_logs_only_the_exception_type(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A DB error can quote the JSON document, i.e. the user's text: never log it."""
+    repo = FakeRepo()
+    repo.save_error = RuntimeError('invalid input syntax for type json: "my secret plan"')
+
+    await handle_message(
+        mention("my secret plan", event_id="E1"), FakeSlack(), repo_deps(EchoLLM(), repo)
+    )
+
+    [warning] = warnings(caplog, "could not save conversation")
+    assert warning.exc_info is None
+    assert warning.exc_text is None
+    assert "RuntimeError" in warning.getMessage()
+    assert "secret" not in warning.getMessage()
+    assert not any("secret" in r.getMessage() for r in caplog.records if r.levelno >= 30)
+
+
+async def test_reply_is_posted_before_the_save_finishes() -> None:
+    """A slow DB delays only the save, not the answer; the next message in the thread still
+    waits for the save (entry lock) and starts from the saved history."""
+    repo = FakeRepo()
+    repo.save_gate = asyncio.Event()
+    slack = FakeSlack()
+    llm = EchoLLM()
+    deps = repo_deps(llm, repo)
+
+    first = asyncio.create_task(handle_message(mention("one", event_id="E1"), slack, deps))
+    second: asyncio.Task[None] | None = None
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            while not repo.saves:
+                await asyncio.sleep(0)
+        assert slack.texts() == ["re: one"]  # posted while the save is pending
+        assert not first.done()
+
+        second = asyncio.create_task(
+            handle_message(mention("two", event_id="E2", ts="2.0", thread_ts="1.0"), slack, deps)
+        )
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert len(llm.requests) == 1  # the second turn waits for the first one's save
+    finally:
+        repo.save_gate.set()
+    await asyncio.wait_for(first, TIMEOUT)
+    assert second is not None
+    await asyncio.wait_for(second, TIMEOUT)
+
+    assert slack.texts() == ["re: one", "re: two"]
+    assert user_texts(llm.requests[1]) == ["one", "two"]
+    assert user_texts(repo.data[THREAD]) == ["one", "two"]
+
+
 async def test_turn_that_raises_saves_nothing() -> None:
     repo = FakeRepo()
     slack = FakeSlack()
@@ -372,7 +429,16 @@ async def test_save_trims_to_max_history() -> None:
 
 @pytest.mark.parametrize(
     "corrupt",
-    [{"role": "user", "content": "not a list"}, ["just", "strings"], "text", 42, [None]],
+    [
+        {"role": "user", "content": "not a list"},
+        ["just", "strings"],
+        "text",
+        42,
+        [None],
+        [{"content": "x"}],  # no role
+        [{"role": "user", "content": "ok"}, {"role": 1, "content": "x"}],  # role not a str
+        [{"role": None, "content": "x"}],
+    ],
 )
 async def test_corrupt_stored_value_is_ignored(
     caplog: pytest.LogCaptureFixture, corrupt: Any
@@ -394,6 +460,38 @@ async def test_corrupt_stored_value_is_ignored(
         {"role": "user", "content": "hi"},
         {"role": "assistant", "content": "re: hi"},
     ]
+
+
+async def test_restored_history_is_trimmed_to_start_at_a_user_message() -> None:
+    """A stored list that begins mid-exchange (a `tool` result) would be rejected by the
+    model API: restore trims it like a live conversation."""
+    stored: list[dict[str, Any]] = [{"role": "tool", "tool_call_id": "c0", "content": "{}"}]
+    stored += [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"}
+        for i in range(MAX_HISTORY + 5)
+    ]
+    repo = FakeRepo({THREAD: stored})
+    store = ConversationStore(repo)
+    key = ("C1", "1.0")
+    entry = store.get(key)
+
+    assert await store.restore(key, entry) is True
+
+    messages = entry.conversation.messages
+    assert messages[0]["role"] == "user"
+    assert len(messages) <= MAX_HISTORY
+    assert messages == stored[len(stored) - len(messages) :]  # the newest, unchanged
+
+
+async def test_restored_short_history_is_kept_whole() -> None:
+    stored = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
+    store = ConversationStore(FakeRepo({THREAD: stored}))
+    key = ("C1", "1.0")
+    entry = store.get(key)
+
+    await store.restore(key, entry)
+
+    assert entry.conversation.messages == stored
 
 
 async def test_concurrent_first_messages_load_once() -> None:
@@ -587,6 +685,33 @@ async def test_recover_failing_post_does_not_stop_the_others(
 
     assert [p.channel for p in slack.posts] == ["C1", "D1"]  # both attempted
     assert any("could not post to C1" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {**ROW_THREAD, "origin": "C1"},  # origin not a dict
+        {**ROW_THREAD, "origin": ["C1"]},
+        {"id": 9, "origin": {"channel": "C1"}},  # no report_type / month
+        {**ROW_THREAD, "month": "2025-10"},  # month not a date
+    ],
+)
+async def test_recover_malformed_row_does_not_cost_the_others_their_notice(
+    caplog: pytest.LogCaptureFixture, bad: dict[str, Any]
+) -> None:
+    slack = FakeSlack()
+
+    await recover(slack, ConversationStore(), interrupted([bad, ROW_DM]))
+
+    assert slack.posts == [
+        Posted(
+            "D1",
+            None,
+            INTERRUPTED_NOTICE.format(label="Operations Review for January 2026", run_id=6),
+        )
+    ]
+    [warning] = warnings(caplog, "could not report interrupted run")
+    assert str(bad["id"]) in warning.getMessage()
 
 
 async def test_recover_survives_purge_failure(caplog: pytest.LogCaptureFixture) -> None:
