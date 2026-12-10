@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 import db
+import obs
 import pipeline
 from agent import cli
 from agent.cli import PROMPT, Terminal, main
@@ -469,9 +470,22 @@ async def test_regenerate_asks_and_no_claims_nothing(stubs: Stubs) -> None:
 # --- run() -----------------------------------------------------------------------------
 
 
+def record_setup_logging(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[tuple[Any, ...], dict[str, Any]]]:
+    """Stub `obs.setup_logging` where cli looks it up (it would replace the root handlers and
+    write a real file) and `asyncio.run`; returns the recorded setup calls."""
+    seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "agent.cli.obs.setup_logging", lambda *args, **kwargs: seen.append((args, kwargs))
+    )
+    monkeypatch.setattr(cli.asyncio, "run", lambda coro: coro.close())
+    return seen
+
+
 def test_run_without_database_url_exits_before_starting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.setattr("agent.cli.logging.basicConfig", lambda **kwargs: None)
+    monkeypatch.setattr("agent.cli.obs.setup_logging", lambda *args, **kwargs: None)
 
     def no_asyncio(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("asyncio.run must not be reached")
@@ -486,25 +500,58 @@ def test_run_without_database_url_exits_before_starting(monkeypatch: pytest.Monk
 
 def test_run_sends_logs_to_a_file_not_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:
     """Background jobs log while the prompt waits; console log lines broke the chat display."""
-    seen: dict[str, Any] = {}
+    seen = record_setup_logging(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
     monkeypatch.delenv("AGENT_LOG_FILE", raising=False)
-    monkeypatch.setattr("agent.cli.logging.basicConfig", lambda **kwargs: seen.update(kwargs))
-    monkeypatch.setattr(cli.asyncio, "run", lambda coro: coro.close())
+    monkeypatch.delenv("AGENT_LOG_DIR", raising=False)
 
     cli.run()
 
-    assert seen["filename"] == cli.LOG_FILE
-    assert "stream" not in seen
+    assert seen == [(("cli",), {"file": obs.log_path("slider-agent.log")})]  # no stderr
+    assert obs.log_path("slider-agent.log") == str(obs.ROOT / "slider-agent.log")
+    assert cli.LOG_FILE == "slider-agent.log"
+
+
+def test_agent_log_dir_moves_the_default_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    seen = record_setup_logging(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.delenv("AGENT_LOG_FILE", raising=False)
+    monkeypatch.setenv("AGENT_LOG_DIR", str(tmp_path))
+
+    cli.run()
+
+    assert seen == [(("cli",), {"file": str(tmp_path / "slider-agent.log")})]
 
 
 def test_agent_log_file_env_overrides_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, Any] = {}
+    seen = record_setup_logging(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
     monkeypatch.setenv("AGENT_LOG_FILE", "/tmp/elsewhere.log")
-    monkeypatch.setattr("agent.cli.logging.basicConfig", lambda **kwargs: seen.update(kwargs))
-    monkeypatch.setattr(cli.asyncio, "run", lambda coro: coro.close())
+    monkeypatch.setenv("AGENT_LOG_DIR", "/tmp/ignored-dir")
 
     cli.run()
 
-    assert seen["filename"] == "/tmp/elsewhere.log"
+    assert seen == [(("cli",), {"file": "/tmp/elsewhere.log"})]
+
+
+def test_run_binds_the_cli_conversation_around_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Phase 8 FR-2: asyncio.run's main task copies the context, so every record of the
+    session (turns, tools, runs) carries conversation "cli"."""
+    record_setup_logging(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    inside: list[dict[str, Any]] = []
+
+    def fake_run(coro: Any) -> None:
+        inside.append(obs.current())
+        coro.close()
+
+    monkeypatch.setattr(cli.asyncio, "run", fake_run)
+
+    cli.run()
+
+    assert inside[0]["conversation"] == "cli"
+    assert "conversation" not in obs.current()  # reset after run() returns

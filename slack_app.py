@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
+import obs
 from agent.jobs import JobRunner, Notify
 from agent.llm import LLM, OpenAICompatLLM, SerializedLLM, ToolCall
 from agent.loop import Conversation, run_agent
@@ -373,26 +374,50 @@ async def handle_message(body: dict[str, Any], client: SlackClient, deps: Deps) 
     event: dict[str, Any] = body.get("event", {})
     if event.get("bot_id") or event.get("subtype"):  # bots (incl. ourselves), edits, joins…
         return
-    event_id = body.get("event_id")
-    if event_id and not deps.seen.first_time(event_id):
-        return
     user, channel = event.get("user"), event.get("channel")
     if not user or not channel:
         return
+    event_id = body.get("event_id")
+    # Everything logged from here on, including the turn, its tools and any run it starts,
+    # carries this conversation. Bot messages and subtypes above aren't logged: in a DM that
+    # would be every reply the bot posts itself.
+    with obs.bind(transport="slack", conversation=":".join(conversation_key(event))):
+        if event_id and not deps.seen.first_time(event_id):  # a Slack retry of one we have
+            _slack_event("duplicate", event_id, user, channel)
+            return
+        await _handle_user_message(event, event_id, user, channel, client, deps)
+
+
+def _slack_event(reason: str, event_id: str | None, user: str, channel: str) -> None:
+    obs.event(log, "slack_event", reason=reason, event_id=event_id, user=user, channel=channel)
+
+
+async def _handle_user_message(
+    event: dict[str, Any],
+    event_id: str | None,
+    user: str,
+    channel: str,
+    client: SlackClient,
+    deps: Deps,
+) -> None:
     thread = reply_thread(event)
 
     # First, so the notices below can't be used to make the bot spam a channel either.
     if not deps.limiter.allow(user):
+        _slack_event("rate_limited", event_id, user, channel)
         if deps.limiter.should_warn(user):
             await post(client, channel, thread, RATE_LIMITED)
         return
     if not is_dm(event) and channel not in deps.allowed_channels:
+        _slack_event("not_allowed", event_id, user, channel)
         await post(client, channel, thread, NOT_ENABLED)
         return
     text = strip_mention(event.get("text", ""), deps.bot_user_id)
     if not text:
+        _slack_event("empty", event_id, user, channel)
         await post(client, channel, thread, EMPTY_HINT)
         return
+    _slack_event("accepted", event_id, user, channel)
 
     try:
         await client.reactions_add(channel=channel, name=REACTION, timestamp=event["ts"])
@@ -490,10 +515,11 @@ async def _unrouted(text: str) -> None:
     log.error("job notification with no thread: %s", text)
 
 
+LOG_FILE = "slider-agent-slack.log"
+
+
 def run() -> None:
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
-    )
+    obs.setup_logging("slack", file=obs.log_path(LOG_FILE), stderr=True)
     missing = [
         n for n in ("DATABASE_URL", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN") if not os.environ.get(n)
     ]

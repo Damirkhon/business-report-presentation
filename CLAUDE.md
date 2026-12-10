@@ -33,6 +33,8 @@ never import `pipeline`, `db` or `agent/`.
 | `sheets.py` | Revenue targets from Google Sheets |
 | `db.py` | psycopg 3, autocommit; run tracking |
 | `formatting.py` | `money` / `pct` / `share` — the only number formatting |
+| `obs.py` | Logging: context fields (`bind`), trace records (`event`), JSON/text formatters, `setup_logging` |
+| `logview.py` | `python -m logview`: filter the JSON logs by run / conversation / event, print a timeline |
 | `schema.sql` + `migrations/NNN_*.sql` | Fresh DB = `schema.sql`; existing DB = migrations. Keep them equivalent |
 | `agent/llm.py` | `LLM` protocol; `OpenAICompatLLM` (OpenAI SDK → Ollama `/v1`, `reasoning_effort="none"`) |
 | `agent/tools.py` | Tool schemas + validation, `execute_tool` (errors become `{"error"}`; only `ConfirmationRequired` passes through), `ToolContext` |
@@ -65,9 +67,17 @@ No `src/`, no installable package.
 - **Run statuses**: `running → succeeded | failed | needs_review`; at most one `running` row
   per `(report_type, month)`, enforced by a partial unique index.
 - **Logging**: `logging.getLogger(__name__)` in modules; `print` only for CLI output and
-  `__main__` debug blocks.
+  `__main__` debug blocks. Processes call `obs.setup_logging(...)` (never `basicConfig`):
+  files get JSON lines, stderr gets text. A transport binds who is asking with
+  `obs.bind(transport=..., conversation=...)`, and runs bind `pipeline.run_fields(run)`; every
+  record in scope carries them (threads and tasks inherit them). Something worth following
+  later is an `obs.event(log, "name", **fields)` trace record, not a free-text line. Never log
+  env values or tokens. Trace-record fields carry error types or `short(...)`, never raw
+  exception messages; full tracebacks only via `exc_info` on WARNING+ records.
 - **Config & secrets**: env vars only (`DATABASE_URL`, `SHEET_ID`, `<KEY>_TEMPLATE_ID`,
-  `OLLAMA_URL`, `AGENT_MODEL`, `AGENT_BASE_URL`, `AGENT_LOG_FILE`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_ALLOWED_CHANNELS` = comma-separated channel IDs). `.env` and `client_secret*.json` are git- and
+  `OLLAMA_URL`, `AGENT_MODEL`, `AGENT_BASE_URL`, `AGENT_LOG_DIR` (where the per-transport log
+  files go; default the repo), `AGENT_LOG_FILE` (the REPL's own file), `LOG_FORMAT` (`json` for
+  JSON on stderr), `LOG_MESSAGE_TEXT` (`0` keeps user/model text out of logs), `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_ALLOWED_CHANNELS` = comma-separated channel IDs). `.env` and `client_secret*.json` are git- and
   docker-ignored; never read, print or commit them.
 
 ## Commands
@@ -82,6 +92,8 @@ uv run python slack_app.py       # slider-agent in Slack (needs Ollama + SLACK_*
                                  # invited to a channel to hear mentions there)
 scripts/mcp-server.sh            # MCP server over stdio; Claude Desktop runs it (config in
                                  # docs/features/mcp-server/SPEC.md). Logs: slider-agent-mcp.log
+uv run python -m logview --run 20  # log timeline; also --conversation C, --event turn,
+                                 # --since 1h, --follow (reads slider-agent*.log)
 make format                      # ruff format + ruff --fix
 make check                       # format check + lint + mypy (must be clean)
 make test-unit                   # tests without Docker/network

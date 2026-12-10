@@ -1,7 +1,7 @@
-import logging
 import sys
 from datetime import date
 
+import obs
 from pipeline import run_report
 from reports import REPORTS
 from slides import deck_url
@@ -16,7 +16,5 @@ def main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+    obs.setup_logging("batch", stderr=True)
     main(sys.argv)

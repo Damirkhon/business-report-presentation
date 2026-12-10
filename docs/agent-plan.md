@@ -21,8 +21,8 @@ reasoning behind it.
 | 5 Slack | `feature/p5-slack` | ✅ done |
 | 6 CI | `feature/p6-ci` | ✅ done |
 | 7 MCP server | `feature/p7-mcp-server` | ✅ done |
-| 8 Observability | `feature/p8-observability` | ⏭ next |
-| 9 Persistent conversations | `feature/p9-persistent-conversations` | planned |
+| 8 Observability | `feature/p8-observability` | ✅ done |
+| 9 Persistent conversations | `feature/p9-persistent-conversations` | ⏭ next |
 | 10 Production shape | `feature/p10-production` | planned |
 
 Phase 0 delivered: secrets ignored in git and Docker; `schema.sql` matches the
@@ -396,6 +396,32 @@ What was learned:
 
 **Done when:** grepping one `run_id` (or one Slack thread) in the log shows the whole path
 from the user's message to the deck link, with timings per step.
+
+*Delivered:* spec at `docs/features/observability/SPEC.md`.
+- **`obs.py`:** `contextvars` fields (`transport`, `conversation`, `run_id`, `report_type`,
+  `month`) are bound once per request or run. Worker threads and job tasks inherit them, so a
+  run executing in a background thread still says which Slack thread asked for it.
+- **Files:** JSON lines, one rotating file per transport. stderr stays text unless
+  `LOG_FORMAT=json`.
+- **Trace records:** `tool_call`, `turn` (the user's text and the reply truncated to 200
+  characters; `LOG_MESSAGE_TEXT=0` keeps only lengths), `run_step`/`run_end` (the error type,
+  never the message), `bq_query`, `slack_event`, `mcp_call`.
+- **Viewer:** `python -m logview` filters by run, conversation, event and time, and follows.
+- **Unchanged:** prompts, tools and replies, so there was nothing to re-run in `evals/`.
+
+What the first real Slack run (run 22, a confirmed regenerate) showed:
+- **The run took 129 s, and Slides took 112 s of it (87%).**
+  - Build took 11 s: two BigQuery queries, 9.0 s cold and then 2.3 s, scanning 18.6 MB.
+  - Insights took 6 s.
+  - "About a minute" in the tool note is wrong, and the slow part is `slides.py`'s API calls.
+    That's the place to optimise if run time ever matters.
+- **A tool call's `ms` includes the human.** The regenerate call took 7.9 s, almost all of
+  it waiting for the Yes button. A turn's `ms` is model time plus tool time, waiting
+  included.
+- **The first model call of a session is slow:** 10 s for two steps (the model loading),
+  then about 3 s per step.
+- **Writing the tests found a gap:** a duplicate Slack event was logged without its user,
+  channel or conversation. Fixed and tested.
 
 ### Phase 9 — Persistent conversations (`feature/p9-persistent-conversations`, SPEC first)
 1. `agent_messages` table keyed by conversation (transport + channel + thread), one row per
