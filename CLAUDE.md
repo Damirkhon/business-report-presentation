@@ -10,8 +10,8 @@ Per-feature specs: `docs/features/<slug>/SPEC.md`.
 ## Architecture in one picture
 
 ```
-transport (main.py CLI · agent/cli.py REPL · slack_app.py)      ← async where it waits on I/O
-  → agent/ (loop, llm client, tools, jobs)                       ← async; model picks tools
+transport (main.py CLI · agent/cli.py REPL · slack_app.py · mcp_server.py)  ← async where it waits on I/O
+  → agent/ (loop, llm client, tools, jobs)       ← async; model picks tools (MCP: the client's model)
     → pipeline.py  claim_run / execute_run / run_report          ← sync, deterministic
       → reports/<type>.py  build · facts_for_llm · placeholder_values
         → bq.py · sheets.py · insights.py · slides.py · db.py
@@ -35,11 +35,12 @@ never import `pipeline`, `db` or `agent/`.
 | `formatting.py` | `money` / `pct` / `share` — the only number formatting |
 | `schema.sql` + `migrations/NNN_*.sql` | Fresh DB = `schema.sql`; existing DB = migrations. Keep them equivalent |
 | `agent/llm.py` | `LLM` protocol; `OpenAICompatLLM` (OpenAI SDK → Ollama `/v1`, `reasoning_effort="none"`) |
-| `agent/tools.py` | Tool schemas + validation, `execute_tool` (never raises), `ToolContext` |
+| `agent/tools.py` | Tool schemas + validation, `execute_tool` (errors become `{"error"}`; only `ConfirmationRequired` passes through), `ToolContext` |
 | `agent/jobs.py` | `JobRunner`: background `execute_run`, one notification per run |
 | `agent/loop.py` | `run_agent`: system prompt (month table computed in code), step limit, history trim |
 | `agent/cli.py` | Terminal chat: `python -m agent.cli` |
 | `slack_app.py` | Slack bot (Socket Mode): mentions in allow-listed channels + DMs, Yes/No buttons for D5, per-thread conversations in memory (1 h TTL) |
+| `mcp_server.py` | MCP server (stdio) for Claude Desktop: the same 4 tools from `TOOL_SCHEMAS`, D5 via elicitation in both protocol eras; no qwen. Started by `scripts/mcp-server.sh` |
 | `tests/`, `evals/` | pytest suite; model-behaviour evals (not part of pytest) |
 
 Flat modules at the repo root, imported bare (`import db`, `from reports import REPORTS`).
@@ -79,6 +80,8 @@ uv run python main.py mbr 2026-10-01
 uv run python -m agent.cli       # chat with slider-agent (needs Ollama running)
 uv run python slack_app.py       # slider-agent in Slack (needs Ollama + SLACK_* env; bot must be
                                  # invited to a channel to hear mentions there)
+scripts/mcp-server.sh            # MCP server over stdio; Claude Desktop runs it (config in
+                                 # docs/features/mcp-server/SPEC.md). Logs: slider-agent-mcp.log
 make format                      # ruff format + ruff --fix
 make check                       # format check + lint + mypy (must be clean)
 make test-unit                   # tests without Docker/network
@@ -95,6 +98,9 @@ make evals                       # model evals vs local Ollama; ARGS="--case ID 
   testcontainers, marked `@pytest.mark.docker`. `tests/agent/` — agent loop with a scripted
   fake LLM (turns built through `agent.llm.parse_completion`). `tests/slack/` — `slack_app.py`
   with a fake Slack client that records posts, message updates and ephemeral notices.
+  `tests/mcp/` — `mcp_server.py` through the SDK's in-process `Client`, in both protocol eras
+  (`mode="legacy"` and `"auto"`; never pin `"2026-07-28"`, which skips discovery). Open the
+  client inside the test, not in a fixture (its cancel scope must close in the same task).
 - Before trusting a prompt or tool-schema change, run it against the real model too (the
   scripted fake can't tell you how qwen behaves) — and add the case to `evals/`.
 - How well the model picks tools is measured by `evals/`, not asserted in pytest. After a

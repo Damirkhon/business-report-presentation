@@ -31,6 +31,19 @@ class ToolError(Exception):
     """A problem with the request itself; the message is written for the model."""
 
 
+class ConfirmationRequired(Exception):
+    """Raised by a `ToolContext.confirm` that can't wait for the answer: "ask the human this,
+    then call the tool again". `execute_tool` lets it through to the transport.
+
+    Only the MCP server raises it (protocol 2026-07-28 can't ask mid-call; it returns the
+    question and the client retries with the answer). The REPL and Slack wait instead.
+    """
+
+    def __init__(self, question: str) -> None:
+        super().__init__(question)
+        self.question = question
+
+
 class JobSubmitter(Protocol):
     def submit(self, run: pipeline.Run) -> None: ...
 
@@ -292,7 +305,8 @@ HANDLERS: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
 
 
 async def execute_tool(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
-    """Run one tool call. Never raises (except cancellation): failures become {"error": ...}."""
+    """Run one tool call. Failures become {"error": ...}; it raises only on cancellation and
+    `ConfirmationRequired` (which the REPL and Slack never trigger)."""
     handler = HANDLERS.get(call.name)
     if handler is None:
         return {"error": short(f"unknown tool {call.name!r}; available: {', '.join(HANDLERS)}")}
@@ -307,6 +321,8 @@ async def execute_tool(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
         return await handler(ctx, **call.arguments)
     except ToolError as e:
         return {"error": short(str(e))}
+    except ConfirmationRequired:  # not a failure: the transport asks and the call is retried
+        raise
     except Exception as e:  # pipeline/DB failures: report, don't crash the conversation
         error = short(f"{type(e).__name__}: {e}")
         log.warning("tool %s failed: %s", call.name, error)  # one line in the chat terminal

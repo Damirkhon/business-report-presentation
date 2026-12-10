@@ -465,6 +465,29 @@ async def test_regenerate_confirmed(env: Env) -> None:
     ]
 
 
+async def test_confirmation_required_passes_through_execute_tool(env: Env) -> None:
+    """AC-3.6: a `confirm` that can't wait (MCP, modern era) raises ConfirmationRequired;
+    execute_tool lets it out with the question instead of turning it into {"error"}."""
+    env.use_db(FakeDB(latest_succeeded=EXISTING))
+    asked: list[str] = []
+
+    async def ask_later(question: str) -> bool:
+        asked.append(question)
+        raise tools.ConfirmationRequired(question)
+
+    ctx = ToolContext(jobs=env.jobs, confirm=ask_later, today=lambda: TODAY)
+    call = ToolCall("call_1", "generate_report", {**GEN, "regenerate": True})
+
+    with pytest.raises(tools.ConfirmationRequired) as excinfo:
+        await execute_tool(call, ctx)
+
+    assert len(asked) == 1
+    assert excinfo.value.question == asked[0]
+    assert deck_url("old-deck") in excinfo.value.question
+    assert env.claim.calls == []
+    assert env.jobs.submitted == []
+
+
 async def test_regenerate_without_existing_deck_does_not_confirm(env: Env) -> None:
     """AC-1.2: no deck on record (e.g. only an orphan from a failed run) → nothing to confirm,
     and the claim may replace, so the month isn't blocked forever."""
