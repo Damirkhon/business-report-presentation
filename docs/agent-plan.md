@@ -19,8 +19,8 @@ reasoning behind it.
 | 3 Agent evals | `feature/p3-agent-evals` | ✅ done |
 | 4 Second report type (ops) | `feature/p4-ops-report` | ✅ done |
 | 5 Slack | `feature/p5-slack` | ✅ done |
-| 6 CI | `feature/p6-ci` | 🚧 in progress |
-| 7 MCP server | `feature/p7-mcp-server` | planned |
+| 6 CI | `feature/p6-ci` | ✅ done |
+| 7 MCP server | `feature/p7-mcp-server` | ⏭ next |
 | 8 Observability | `feature/p8-observability` | planned |
 | 9 Persistent conversations | `feature/p9-persistent-conversations` | planned |
 | 10 Production shape | `feature/p10-production` | planned |
@@ -310,7 +310,7 @@ instance).
 
 ### Phase 6 — CI (`feature/p6-ci`)
 1. `.github/workflows/ci.yml` on every pull request into `main` and on pushes to `main`:
-   install uv, `uv sync --frozen`, then `make check` and `make test`. Ubuntu runners have
+   install uv, `uv sync` (locked), then `make check` and `make test`. Ubuntu runners have
    Docker, so the testcontainers Postgres tests run as they do locally.
 2. No secrets: tests never call BigQuery, Google APIs, Ollama or Slack (`CLAUDE.md` §
    Testing). If a test needs one, the test is wrong. `make evals` stays local (needs Ollama).
@@ -319,6 +319,12 @@ instance).
 
 **Done when:** a PR shows a green check from `make check` + `make test`, a PR with a lint
 error or failing test shows red, and `main` can't be merged into while it's red.
+
+*Delivered:* `.github/workflows/ci.yml` runs `uv sync` with `UV_LOCKED=1` (a stale `uv.lock`
+fails), then `make check` and `make test`, with no secrets. The whole suite passed locally
+with an empty environment first. The first run on GitHub hung after 288 tests, and the cause
+wasn't found: the next run passed. `pytest-timeout` (60 s, thread method) now turns a hang
+into a failure with every thread's stack, so if it comes back, the log says where.
 
 ### Phase 7 — MCP server (`feature/p7-mcp-server`, SPEC first)
 1. `mcp_server.py`: a third transport. `FastMCP` (stdio) exposes the same tools as
