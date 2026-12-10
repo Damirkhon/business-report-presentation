@@ -16,10 +16,22 @@ deck (D5); and a run starts at once and finishes in the background (D4).
 
 Decisions made in the interview:
 - **Client:** Claude Desktop, launched as a local stdio server.
-- **Confirmation:** use MCP *elicitation*. If the client doesn't support it, the server answers
-  `declined`.
+- **Confirmation:** use MCP *elicitation* in both protocol eras (see below). If the client
+  doesn't support it, the server answers `declined`.
 - **Config:** a committed wrapper script loads `.env`, so the client config holds no secrets.
 - **Tools:** all four.
+
+**Two protocol eras (found in task 1, `mcp` 2.3.0).** The client picks the protocol version
+when it connects, and "ask the user" works differently in each:
+- **Handshake era (≤ 2025-11-25):** the server sends `elicitation/create` *during* the tool
+  call and waits for the answer. Our `ctx.confirm(question)` simply awaits it, as in the REPL
+  and Slack.
+- **Modern era (2026-07-28):** the server can't send requests mid-call. The tool returns an
+  `InputRequiredResult` with the question. The client asks the user and calls the tool again
+  with `input_responses` (and the echoed `request_state`), and the handler starts over.
+
+This server supports both (decision A). The SDK's high-level `MCPServer` would handle both eras
+too, but it builds tool schemas from type hints, which would be a second source of truth (D6).
 
 Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
 
@@ -43,15 +55,32 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
   - **AC-2.1** The instructions contain every registered type's title and key, plus the latest
     complete month for a fixed `today`.
 - **FR-3 Confirmation before replacing (D5).** `ToolContext.confirm` is implemented with MCP
-  elicitation, bound to the session of the request that is being handled.
-  - **AC-3.1** If the client declared the elicitation capability, the server asks a yes/no
-    question with the same text `generate_report` builds. Only "accept" with yes = true counts as
-    yes. Then the run is claimed with `replace=True`.
-  - **AC-3.2** Decline, cancel, "accept" with no, an error, or no answer within
-    `CONFIRM_TIMEOUT` (120 s, as in Slack) → `declined`, and nothing is claimed.
-  - **AC-3.3** If the client did not declare elicitation, the server sends no elicitation
-    request and returns `declined`. The `note` says the deck can be regenerated from Slack or the
-    terminal.
+  elicitation, chosen per request by the era the connection negotiated. The question is the
+  text `generate_report` builds; the form is one required boolean, `replace`. Only "accept"
+  with `replace = true` counts as yes, and then the run is claimed with `replace=True`.
+  - **AC-3.1 Handshake era:** the server sends `elicitation/create` mid-call (with the related
+    request id) and continues with the answer.
+  - **AC-3.2 Modern era, first call:** `confirm` raises `ConfirmationRequired(question)`, and the
+    call returns an `InputRequiredResult`. It holds one elicitation input request under a fixed
+    key, and its `request_state` carries a fingerprint (hash) of the question. Nothing is
+    claimed.
+  - **AC-3.3 Modern era, retry:** if the retry's `input_responses` answer that key *and* the
+    echoed fingerprint matches the question the handler builds now, `confirm` returns that
+    answer. If the fingerprint doesn't match (for example, the deck changed between the calls),
+    the server asks again with a new `InputRequiredResult` and never uses the old answer.
+  - **AC-3.4** Decline, cancel, "accept" with no or with an invalid form, an error, or no answer
+    within `CONFIRM_TIMEOUT` (120 s, as in Slack; handshake era) → `declined`, and nothing is
+    claimed.
+  - **AC-3.5** If the client didn't declare the form-elicitation capability, the server asks
+    nothing and returns `declined`. The `note` says the deck can be regenerated from Slack or
+    the terminal.
+  - **AC-3.6** The REPL and Slack are unaffected: their `confirm` never raises
+    `ConfirmationRequired`, and all their tests pass unchanged.
+- **FR-3b Replays are safe.** In the modern era `generate_report` runs again from the start on
+  the retry. That is safe because nothing before `confirm` has side effects (only reads), and
+  `_claim` still re-checks that the deck is the one confirmed.
+  - **AC-3b.1** The first round of a modern-era regenerate claims nothing and submits no job.
+    The retry with "yes" claims once and submits once.
 - **FR-4 Runs finish in the background (D4).** `generate_report` returns `started` at once. The
   run executes in a `JobRunner` owned by the server (`max_concurrent=1`, the local LLM is
   shared).
@@ -77,8 +106,13 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
     - `build_server(jobs, today=date.today) -> Server`: registers `list_tools` and `call_tool`
       and sets the instructions.
     - `instructions(today) -> str`.
-    - `elicit_confirm(session) -> Callable[[str], Awaitable[bool]]`: checks the client's
-      capability, then makes the elicitation request with a timeout.
+    - `make_confirm(request_ctx, params) -> Callable[[str], Awaitable[bool]]`: checks the
+      form-elicitation capability, then works per era. Handshake era: `elicit_form` with a
+      timeout. Modern era: if the retry carries a matching answer, return it; otherwise raise
+      `ConfirmationRequired`.
+    - In `call_tool`: catch `ConfirmationRequired`, then return `InputRequiredResult` with
+      `input_requests={CONFIRM_KEY: <elicitation request>}` and
+      `request_state=<fingerprint>`.
     - `main()`: logging, `JobRunner`, and stdio transport. On EOF it waits for in-flight runs,
       like `agent/cli.py`.
   - Use the MCP Python SDK's **low-level `Server`** (or FastMCP with tools registered from
@@ -88,15 +122,21 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
   - `call_tool(name, arguments)` → `execute_tool(ToolCall(id=<request id>, name=name,
     arguments=arguments), ctx)` with `ctx = ToolContext(jobs=jobs,
     confirm=elicit_confirm(session))`, built per request.
-  - `agent/tools.py`: only the `declined` note may change, so that it says *how* to
-    regenerate when the client can't confirm (AC-3.3). A change there also affects the REPL and
-    Slack, so keep it short and re-run the `redo-declined` eval case.
+  - `agent/tools.py`, two small changes, both transport-agnostic:
+    1. Add `class ConfirmationRequired(Exception)`, which carries the question. `execute_tool`
+       re-raises it (an `except ConfirmationRequired: raise` before the generic `except
+       Exception`) instead of turning it into `{"error": ...}`. Its docstring says a `confirm`
+       may raise it to mean "can't answer now; ask and call again".
+    2. The `declined` note may say *how* to regenerate when the client can't confirm
+       (AC-3.5). It's shared with the REPL and Slack, so keep it short and re-run the
+       `redo-declined` eval case.
 - **Files:**
   - Add: `mcp_server.py`, `scripts/mcp-server.sh` (executable), `tests/mcp/`.
   - Change: `pyproject.toml`/`uv.lock` (`mcp` dependency), `CLAUDE.md` (layout row,
     command, architecture picture), `docs/agent-plan.md` (status, Delivered note).
   - Must **not** change: `pipeline.py`, `reports/`, `insights.py`, `slides.py`, `db.py`,
-    `agent/loop.py`. `agent/tools.py` changes only as described above.
+    `agent/loop.py`, `agent/cli.py`, `slack_app.py`. `agent/tools.py` changes only as described
+    above.
 - **Claude Desktop config** (`claude_desktop_config.json`, documented, not committed):
   `{"mcpServers": {"slider-agent": {"command": "/abs/path/to/repo/scripts/mcp-server.sh"}}}`.
   GUI apps don't get your shell `PATH`, so the script calls `uv` by absolute path or through a
@@ -113,25 +153,32 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
     `agent.tools` seams as in `tests/agent/`.
   - Cover AC-1.x (list and compare to `TOOL_SCHEMAS`, a validation error, `isError`).
   - Cover AC-2.1 with a fixed `today`.
-  - Cover AC-3.x with a client elicitation callback that answers accept-yes, accept-no,
-    decline, cancel, raises, or never answers (short timeout patched). A client without the
-    elicitation callback must get `declined` and no request.
+  - Cover AC-3.x in **both eras**. Connect the client at a handshake version and at 2026-07-28.
+    - Handshake era: an elicitation callback that answers accept-yes, accept-no, decline,
+      cancel, raises, or never answers (short timeout patched).
+    - Modern era: the first call returns `InputRequiredResult`. The retry with yes, no, decline,
+      or a stale fingerprint gives started / declined / declined / asked again.
+    - Count claims and submits for AC-3b.1.
+    - A client without the elicitation capability gets `declined` and no request.
+  - AC-3.6: a test in `tests/agent/` that `execute_tool` re-raises `ConfirmationRequired`.
+    The existing REPL and Slack tests pass unchanged.
   - AC-4.1: a run is submitted, and its outcome is logged (`caplog`).
   - NFR-1: stdout stays empty.
   - No eval cases: the model is Claude, which the evals don't drive. The manual check covers
     behaviour.
 
 ## Task breakdown
-1. Add `mcp` with `uv add`. Read the installed SDK's low-level `Server`, in-memory session and
-   elicitation API, and confirm the capability check before writing code. Record anything
-   surprising here.
+1. ✅ Add `mcp` (2.3.0) with `uv add`, and read the SDK. Found the two protocol eras (see
+   Context), which led to decision A.
 2. `mcp_server.py`: `list_tools`/`call_tool` over `TOOL_SCHEMAS`/`execute_tool`, and
    `instructions`, with tests (via `test-author`).
-3. Elicitation `confirm`: capability check, timeout, every answer mapped to a bool. The
-   `declined` note wording. Tests.
-4. `main()`, logging to a file, `scripts/mcp-server.sh`, the stdout test.
-5. Manual check in Claude Desktop (DoD), then docs: `CLAUDE.md`, plan status, Delivered note.
-   Record whether Claude Desktop supports elicitation.
+3. `ConfirmationRequired` in `agent/tools.py`, plus its `execute_tool` test.
+4. Elicitation `confirm` for both eras: capability check, timeout, fingerprint,
+   `InputRequiredResult`, and every answer mapped to a bool. The `declined` note wording. Tests
+   in both eras.
+5. `main()`, logging to a file, `scripts/mcp-server.sh`, the stdout test.
+6. Manual check in Claude Desktop (DoD), then docs: `CLAUDE.md`, plan status, Delivered note.
+   Record which era Claude Desktop negotiated and whether it supports elicitation.
 
 ## Out of scope
 - Other clients (Claude Code, MCP Inspector), though the same stdio server should work with
@@ -142,8 +189,12 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
 - Changing the REPL or Slack behaviour (except the shared `declined` note).
 
 ## Open questions
-- **Does Claude Desktop support elicitation?** If not, regenerate always declines over MCP. That
-  was chosen, but it's worth knowing and recording in the Delivered note.
+- **Which era does Claude Desktop negotiate, and does it support elicitation?** Without
+  elicitation, regenerate always declines over MCP. That was chosen, but it's worth knowing
+  and recording in the Delivered note.
+- **Is `request_state` trusted?** No. The client echoes it, and it only carries a fingerprint of
+  the question, so a mismatch means "ask again". The answer itself always comes from the client,
+  as in every era. `_claim` still guards the actual replace.
 - **Should `get_report_status` mention that a run is still `running`?** Claude may call it
   repeatedly. Leave it as is unless the manual check shows polling loops.
 
