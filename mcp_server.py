@@ -16,11 +16,13 @@ import os
 import sys
 from collections.abc import Awaitable, Callable
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 import mcp_types as types
 from mcp.server import Server
 from mcp.server.context import ServerRequestContext
+from mcp.server.request_state import RequestStateBoundary, RequestStateSecurity
 from mcp.server.stdio import stdio_server
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
@@ -60,7 +62,7 @@ Today is {today:%Y-%m-%d}. Reports exist only for complete months from {FIRST_MO
 to {latest:%Y-%m}; "last month" is {latest:%Y-%m}.
 Report types (the only ones that exist): {types_}.
 - generate_report starts the run and returns at once with status "started": tell the user it \
-has started. The deck takes about a minute; call get_report_status when the user asks for it.
+has started. The deck takes a few minutes; call get_report_status when the user asks for it.
 - "exists" means a deck is already there: share its link. Use regenerate=true only when the \
 user asks to redo or replace a report; the server then asks the user to confirm.
 - "declined" means the user kept the existing deck and nothing was generated.
@@ -85,7 +87,7 @@ def _result(result: dict[str, Any]) -> types.CallToolResult:
 
 
 STARTED_NOTE = (
-    "Takes about a minute. Nothing is posted when it's done: call get_report_status for the link."
+    "Takes a few minutes. Nothing is posted when it's done: call get_report_status for the link."
 )
 
 
@@ -204,17 +206,27 @@ def build_server(
             result["note"] = STARTED_NOTE
         return _result(result)
 
-    return Server(
+    server: Server[Any] = Server(
         SERVER_NAME,
         instructions=instructions(today()),
         on_list_tools=list_tools,
         on_call_tool=call_tool,
     )
+    # The client echoes requestState back, so it is attacker-controlled (spec). The SDK's
+    # boundary seals what we send and verifies the echo: an expiry (600 s), bound to this tool
+    # and arguments, and the handler only sees the fingerprint we minted. MCPServer installs
+    # it by default; the lowlevel Server needs it added. Keys are per process: a restart
+    # invalidates pending questions (the client gets "Invalid or expired requestState").
+    server.middleware.append(
+        RequestStateBoundary(RequestStateSecurity.ephemeral(), default_audience=SERVER_NAME)
+    )
+    return server
 
 
 # --- process -----------------------------------------------------------------------------
 
-LOG_FILE = "slider-agent-mcp.log"  # default; AGENT_LOG_FILE overrides
+# Next to this file, not the working directory; AGENT_LOG_FILE overrides.
+LOG_FILE = str(Path(__file__).resolve().parent / "slider-agent-mcp.log")
 
 
 async def _log_outcome(text: str) -> None:
