@@ -159,7 +159,7 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
     - Modern era: the first call returns `InputRequiredResult`. The retry with yes, no, decline,
       or a stale fingerprint gives started / declined / declined / asked again.
     - Count claims and submits for AC-3b.1.
-    - A client without the elicitation capability gets `declined` and no request.
+    - A client without the elicitation capability gets the `NO_ELICITATION` tool error and no request.
   - AC-3.6: a test in `tests/agent/` that `execute_tool` re-raises `ConfirmationRequired`.
     The existing REPL and Slack tests pass unchanged.
   - AC-4.1: a run is submitted, and its outcome is logged (`caplog`).
@@ -190,7 +190,7 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
 
 ## Open questions
 - **Which era does Claude Desktop negotiate, and does it support elicitation?** Without
-  elicitation, regenerate always declines over MCP. That was chosen, but it's worth knowing
+  elicitation, regenerate always returns the no-elicitation error over MCP. That was chosen, but it's worth knowing
   and recording in the Delivered note.
 - **Is `request_state` trusted?** No. The client echoes it, and it only carries a fingerprint of
   the question, so a mismatch means "ask again". The answer itself always comes from the client,
@@ -206,5 +206,5 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
 - [ ] Manually verified in Claude Desktop:
   - "make the ops report for October" → started;
   - "is it done?" → the deck link;
-  - "redo it" → a confirmation (or `declined` with the note, if there's no elicitation);
+  - "redo it" → a confirmation (or the no-elicitation error, if the client can't ask);
   - "make a churn report" → explains the types available.
