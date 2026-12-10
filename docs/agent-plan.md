@@ -19,7 +19,7 @@ reasoning behind it.
 | 3 Agent evals | `feature/p3-agent-evals` | ✅ done |
 | 4 Second report type (ops) | `feature/p4-ops-report` | ✅ done |
 | 5 Slack | `feature/p5-slack` | ✅ done |
-| 6 CI | `feature/p6-ci` | ⏭ next |
+| 6 CI | `feature/p6-ci` | 🚧 in progress |
 | 7 MCP server | `feature/p7-mcp-server` | planned |
 | 8 Observability | `feature/p8-observability` | planned |
 | 9 Persistent conversations | `feature/p9-persistent-conversations` | planned |

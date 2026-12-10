@@ -117,3 +117,5 @@ make evals                       # model evals vs local Ollama; ARGS="--case ID 
 - A hook blocks commits on `main` and pushes to `main`; merge via PR on GitHub.
 - Commit subjects: imperative, feature-scoped. Commit `uv.lock` with dependency changes.
 - Before a PR: `/pr-check`; for a deeper pass, the `code-reviewer` agent.
+- CI (`.github/workflows/ci.yml`) runs `make check` + `make test` on every PR into `main`;
+  merge only when it's green. It has no secrets, so a test that needs one is a bug.
