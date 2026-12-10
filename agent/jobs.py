@@ -8,6 +8,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
+import obs
 import pipeline
 from agent.tools import short
 from reports import REPORTS
@@ -68,6 +69,10 @@ class JobRunner:
         # stays `running` until stale cleanup); a started run's thread can't be stopped, keeps
         # going and records its outcome via execute_run, but sends no notification, and its
         # slot is released early. Acceptable for a process that is exiting.
+        with obs.bind(**pipeline.run_fields(run)):  # also on the notification's log lines
+            await self._run_bound(run, notify)
+
+    async def _run_bound(self, run: pipeline.Run, notify: Notify) -> None:
         async with self._slots:
             try:
                 deck_id = await asyncio.to_thread(pipeline.execute_run, run)

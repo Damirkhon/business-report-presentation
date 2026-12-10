@@ -71,14 +71,16 @@ Conventions: `CLAUDE.md`. Design decisions: `docs/agent-plan.md` § 2.
   - `execute_run` binds the run's context fields itself, so `main.py` batch runs get them too.
   - It emits `event: "run_step"` when a step ends (`step`, `ms`).
   - It emits `event: "run_end"` (`status`, `deck_id` or `error_type`, `ms`).
-  - `bq.run_query` adds `bytes_scanned` and `ms` to its existing log line.
+  - `bq.run_query` logs `event: "bq_query"` with `bytes_scanned`, `rows` and `ms` (its own
+    record rather than fields on the dry-run line, which stays as it is).
   - **AC-5.1** A succeeded run logs `run_step` for build, insights and slides, then one
     `run_end` with `status: "succeeded"`, all with the same `run_id`. A failed run logs
     `run_end` with `status: "failed"` and `error_type`.
 - **FR-6 Transport events.**
-  - Slack logs `event: "slack_event"` for each message it accepts or ignores, with `reason`:
-    `duplicate`, `bot`, `subtype`, `rate_limited`, `not_allowed` or `accepted`. It logs the
-    Slack `user` and `channel` ids, not names.
+  - Slack logs `event: "slack_event"` for each user message it accepts or ignores, with
+    `reason`: `duplicate`, `rate_limited`, `not_allowed`, `empty` or `accepted`. It logs the
+    Slack `user` and `channel` ids, not names. Bot messages and subtypes (edits, joins) are
+    dropped without a record: in a DM that would log every reply the bot posts itself.
   - MCP logs `event: "mcp_call"` per `tools/call`, with `tool`, `protocol_version`,
     `outcome`, `ms`.
 - **FR-7 Files.** Each transport writes to its own file through a `RotatingFileHandler`

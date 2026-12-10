@@ -26,6 +26,7 @@ from mcp.server.request_state import RequestStateBoundary, RequestStateSecurity
 from mcp.server.stdio import stdio_server
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
+import obs
 from agent.jobs import JobRunner
 from agent.llm import ToolCall
 from agent.tools import (
@@ -195,6 +196,33 @@ def build_server(
     async def call_tool(
         ctx: ServerRequestContext[Any], params: types.CallToolRequestParams
     ) -> types.CallToolResult | types.InputRequiredResult:
+        # MCP over stdio has no thread id: one tools/call is the unit a log reader can follow.
+        with obs.bind(transport="mcp", conversation=f"mcp:{ctx.request_id}"):
+            elapsed = obs.timer()
+            outcome = "cancelled"
+            try:
+                response = await _call(ctx, params)
+                outcome = (
+                    "input_required"
+                    if isinstance(response, types.InputRequiredResult)
+                    else "error"
+                    if response.is_error
+                    else "ok"
+                )
+                return response
+            finally:
+                obs.event(
+                    log,
+                    "mcp_call",
+                    tool=params.name,
+                    protocol_version=ctx.protocol_version,
+                    outcome=outcome,
+                    ms=elapsed(),
+                )
+
+    async def _call(
+        ctx: ServerRequestContext[Any], params: types.CallToolRequestParams
+    ) -> types.CallToolResult | types.InputRequiredResult:
         confirm = make_confirm(ctx, params) if make_confirm is not None else _never_confirm
         tool_ctx = ToolContext(jobs=jobs, confirm=confirm, today=today)
         call = ToolCall(id=str(ctx.request_id), name=params.name, arguments=params.arguments or {})
@@ -249,11 +277,7 @@ async def main() -> None:
 
 def run() -> None:
     # stdout is the protocol: logs go to a file, never to stdout.
-    logging.basicConfig(
-        filename=os.environ.get("AGENT_LOG_FILE") or LOG_FILE,
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
+    obs.setup_logging("mcp", file=os.environ.get("AGENT_LOG_FILE") or LOG_FILE)
     if not os.environ.get("DATABASE_URL"):
         sys.exit("Set DATABASE_URL first (scripts/mcp-server.sh loads .env).")  # to stderr
     asyncio.run(main())

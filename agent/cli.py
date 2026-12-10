@@ -12,6 +12,7 @@ import sys
 import threading
 from typing import TextIO
 
+import obs
 from agent.jobs import JobRunner
 from agent.llm import LLM, OpenAICompatLLM, ToolCall
 from agent.loop import Conversation, run_agent
@@ -20,7 +21,7 @@ from agent.tools import ToolContext
 log = logging.getLogger(__name__)
 
 PROMPT = "you> "
-LOG_FILE = "slider-agent.log"  # default; AGENT_LOG_FILE overrides (e.g. a writable path in Docker)
+LOG_FILE = str(obs.ROOT / "slider-agent.log")  # default; AGENT_LOG_FILE overrides (e.g. Docker)
 YES = {"y", "yes"}
 
 
@@ -121,16 +122,13 @@ def log_file() -> str:
 def run() -> None:
     # Logs go to a file: background jobs log while the prompt waits, and stderr lines would
     # land in the middle of the chat. Outcomes users need arrive as notifications anyway.
-    logging.basicConfig(
-        filename=log_file(),
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
+    obs.setup_logging("cli", file=log_file())
     for name in ("DATABASE_URL",):
         if not os.environ.get(name):
             sys.exit(f"Set {name} first (see CLAUDE.md § Commands).")
     try:
-        asyncio.run(main())
+        with obs.bind(conversation="cli"):  # asyncio.run's task copies this context
+            asyncio.run(main())
     except KeyboardInterrupt:
         # A report already running in a worker thread can't be interrupted; Python finishes
         # it (and records its outcome) before the process exits. Ctrl-C again forces exit.

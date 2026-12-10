@@ -2,6 +2,8 @@ import logging
 
 from google.cloud import bigquery
 
+import obs
+
 log = logging.getLogger(__name__)
 
 PROJECT_ID = "bigquery-exercise-2026"  # your project ID
@@ -23,6 +25,7 @@ ORDER BY month DESC
 
 
 def run_query(sql: str, params: list) -> list:
+    elapsed = obs.timer()
     # 1. Dry run: estimate cost without running
     dry_config = bigquery.QueryJobConfig(
         query_parameters=params, dry_run=True, use_query_cache=False
@@ -36,7 +39,9 @@ def run_query(sql: str, params: list) -> list:
 
     # 2. Real run
     config = bigquery.QueryJobConfig(query_parameters=params)
-    return list(client.query(sql, job_config=config).result())
+    rows = list(client.query(sql, job_config=config).result())
+    obs.event(log, "bq_query", bytes_scanned=scanned, rows=len(rows), ms=elapsed())
+    return rows
 
 
 if __name__ == "__main__":

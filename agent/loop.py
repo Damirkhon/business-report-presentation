@@ -4,6 +4,7 @@ Transport-agnostic: the REPL and (later) Slack each keep one `Conversation` and 
 `run_agent` per user message.
 """
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable
@@ -13,6 +14,7 @@ from typing import Any
 
 import openai
 
+import obs
 from agent.llm import LLM, ToolCall
 from agent.tools import FIRST_MONTH, TOOL_SCHEMAS, ToolContext, execute_tool, latest_complete_month
 from reports import REPORTS
@@ -132,9 +134,46 @@ async def run_agent(
     """
     history = [*trim_history(conversation.messages, MAX_HISTORY)]
     history.append({"role": "user", "content": user_text})
-    reply = await _turn(history, ctx, llm, on_tool_call)
+    stats = _TurnStats()
+    elapsed = obs.timer()
+    reply: str | None = None
+    try:
+        reply = await _turn(history, ctx, llm, on_tool_call, stats)
+    except BaseException as e:
+        stats.outcome = "cancelled" if isinstance(e, asyncio.CancelledError) else "error"
+        raise
+    finally:
+        _log_turn(stats, user_text, reply, elapsed())
     conversation.messages = history
     return reply
+
+
+@dataclass
+class _TurnStats:
+    """What one turn did, for its trace record (Phase 8)."""
+
+    steps: int = 0  # model calls
+    tools: list[str] = field(default_factory=list)
+    model_ms: int = 0
+    outcome: str = "reply"  # reply | empty | step_limit | model_unavailable | error | cancelled
+
+
+def _log_turn(stats: _TurnStats, user_text: str, reply: str | None, ms: int) -> None:
+    text: dict[str, Any]
+    if obs.message_text_enabled():
+        text = {"text": obs.truncate(user_text), "reply": obs.truncate(reply or "") or None}
+    else:
+        text = {"text_len": len(user_text), "reply_len": len(reply) if reply else None}
+    obs.event(
+        log,
+        "turn",
+        steps=stats.steps,
+        tools=stats.tools,
+        model_ms=stats.model_ms,
+        outcome=stats.outcome,
+        ms=ms,
+        **text,
+    )
 
 
 async def _turn(
@@ -142,9 +181,12 @@ async def _turn(
     ctx: ToolContext,
     llm: LLM,
     on_tool_call: Callable[[ToolCall], None] | None,
+    stats: _TurnStats,
 ) -> str:
     for _ in range(MAX_STEPS):
         prompt = {"role": "system", "content": system_prompt(ctx.today())}
+        stats.steps += 1
+        model_time = obs.timer()
         try:
             turn = await llm.chat([prompt, *history], TOOL_SCHEMAS)
         except (
@@ -157,18 +199,25 @@ async def _turn(
             # pulled (404) or rate-limited (429). Anything else, e.g. 400, means our request is
             # wrong: a bug, so it propagates.
             log.warning("LLM call failed", exc_info=True)
+            stats.model_ms += model_time()
+            stats.outcome = "model_unavailable"
             return _reply(history, MODEL_UNAVAILABLE_REPLY)
+        stats.model_ms += model_time()
 
         history.append(turn.message)
         if not turn.tool_calls:
-            return turn.content.strip() or EMPTY_REPLY
+            text = turn.content.strip()
+            stats.outcome = "reply" if text else "empty"
+            return text or EMPTY_REPLY
 
         for call in turn.tool_calls:  # in order; each gets exactly one result message
             if on_tool_call is not None:
                 on_tool_call(call)
+            stats.tools.append(call.name)
             result = await execute_tool(call, ctx)
             history.append(_tool_message(call, result))
 
+    stats.outcome = "step_limit"
     return _reply(history, STEP_LIMIT_REPLY)
 
 

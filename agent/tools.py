@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Protocol
 
 import db
+import obs
 import pipeline
 from agent.llm import ToolCall
 from reports import REPORTS
@@ -306,7 +307,32 @@ HANDLERS: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
 
 async def execute_tool(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
     """Run one tool call. Failures become {"error": ...}; it raises only on cancellation and
-    `ConfirmationRequired` (which the REPL and Slack never trigger)."""
+    `ConfirmationRequired` (which the REPL and Slack never trigger).
+
+    Logs exactly one `tool_call` trace record per call, on every path (Phase 8)."""
+    elapsed = obs.timer()
+    outcome, result = "cancelled", None
+    try:
+        result = await _execute(call, ctx)
+        outcome = "error" if "error" in result else str(result.get("status", "ok"))
+        return result
+    except ConfirmationRequired:
+        outcome = "input_required"
+        raise
+    finally:
+        obs.event(
+            log,
+            "tool_call",
+            tool=call.name,
+            args=call.arguments,  # report types, months, limits, flags: nothing sensitive
+            outcome=outcome,
+            error=result.get("error") if result else None,
+            run_id=result.get("run_id") if result else None,
+            ms=elapsed(),
+        )
+
+
+async def _execute(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
     handler = HANDLERS.get(call.name)
     if handler is None:
         return {"error": short(f"unknown tool {call.name!r}; available: {', '.join(HANDLERS)}")}

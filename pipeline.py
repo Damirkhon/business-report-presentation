@@ -9,15 +9,20 @@ A run has two halves so callers can react between them:
 the background.
 """
 
+import logging
 import os
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
 import db
+import obs
 import slides
 from insights import NeedsReview, generate_insights
 from reports import get_report
 from slides import create_deck
+
+log = logging.getLogger(__name__)
 
 DeckExists = slides.DeckExists  # re-exported: agent/ reaches only as far as pipeline
 
@@ -68,18 +73,52 @@ def _finish(run: Run, status: str, deck_id: str | None = None, error: str | None
         db.finish(conn, run.run_id, status, deck_id=deck_id, error=error)
 
 
+def run_fields(run: Run) -> dict[str, Any]:
+    """The log context fields for one run (see `obs.bind`)."""
+    return {"run_id": run.run_id, "report_type": run.report_key, "month": f"{run.month:%Y-%m}"}
+
+
+class _Steps:
+    """Records the current step in `report_runs` and logs how long each one took."""
+
+    def __init__(self, run: Run) -> None:
+        self._run = run
+        self._step: str | None = None
+        self._elapsed = obs.timer()
+
+    def start(self, step: str) -> None:
+        self.end()
+        _set_step(self._run, step)
+        self._step, self._elapsed = step, obs.timer()
+
+    def end(self) -> None:
+        if self._step is not None:
+            obs.event(log, "run_step", step=self._step, ms=self._elapsed())
+            self._step = None
+
+
 def execute_run(run: Run) -> str:
     """Build the report, write insights, create the deck. Returns the deck ID.
 
     Records `succeeded`, `failed` or `needs_review` and re-raises on failure. Every way out,
     including Ctrl-C, ends the run, so a dead run never blocks a rerun of its month.
+
+    Logs `run_step` per finished step and one `run_end`, all carrying the run's fields.
     """
+    with obs.bind(**run_fields(run)):
+        return _execute_run(run)
+
+
+def _execute_run(run: Run) -> str:
     report_type = get_report(run.report_key)
+    steps = _Steps(run)
+    elapsed = obs.timer()
+    status, deck_id, error_type = "failed", None, None
     try:
-        _set_step(run, "build")
+        steps.start("build")
         report = report_type.build(run.month)
 
-        _set_step(run, "insights")
+        steps.start("insights")
         insights = generate_insights(
             report_type.facts_for_llm(report),
             report_type.title,
@@ -87,8 +126,8 @@ def execute_run(run: Run) -> str:
             run.month.year,
         )
 
-        _set_step(run, "slides")
-        deck_id = create_deck(
+        steps.start("slides")
+        new_deck = create_deck(
             run.template_id,
             run.report_key,
             report_type.title,
@@ -96,14 +135,25 @@ def execute_run(run: Run) -> str:
             report_type.placeholder_values(report, insights),
             replace=run.replace,
         )
+        steps.end()
     except NeedsReview as e:
+        steps.end()
+        status, error_type = "needs_review", type(e).__name__
         _finish(run, "needs_review", error=str(e))
         raise
     except BaseException as e:  # BaseException: KeyboardInterrupt and task cancellation too
+        steps.end()
+        error_type = type(e).__name__  # the type only: messages can carry internals (NFR-1)
         _finish(run, "failed", error=repr(e)[:1000])
         raise
-    _finish(run, "succeeded", deck_id=deck_id)
-    return deck_id
+    else:
+        _finish(run, "succeeded", deck_id=new_deck)
+        status, deck_id = "succeeded", new_deck  # after _finish: if that fails, the run failed
+        return new_deck
+    finally:
+        obs.event(
+            log, "run_end", status=status, deck_id=deck_id, error_type=error_type, ms=elapsed()
+        )
 
 
 def run_report(report_key: str, month: date) -> str:
