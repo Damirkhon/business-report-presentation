@@ -16,7 +16,6 @@ import os
 import sys
 from collections.abc import Awaitable, Callable
 from datetime import date
-from pathlib import Path
 from typing import Any
 
 import mcp_types as types
@@ -253,8 +252,7 @@ def build_server(
 
 # --- process -----------------------------------------------------------------------------
 
-# Next to this file, not the working directory; AGENT_LOG_FILE overrides.
-LOG_FILE = str(Path(__file__).resolve().parent / "slider-agent-mcp.log")
+LOG_FILE = "slider-agent-mcp.log"  # next to the code (obs.log_path); AGENT_LOG_FILE overrides
 
 
 async def _log_outcome(text: str) -> None:
@@ -277,7 +275,7 @@ async def main() -> None:
 
 def run() -> None:
     # stdout is the protocol: logs go to a file, never to stdout.
-    obs.setup_logging("mcp", file=os.environ.get("AGENT_LOG_FILE") or LOG_FILE)
+    obs.setup_logging("mcp", file=obs.log_path(LOG_FILE))
     if not os.environ.get("DATABASE_URL"):
         sys.exit("Set DATABASE_URL first (scripts/mcp-server.sh loads .env).")  # to stderr
     asyncio.run(main())

@@ -1,9 +1,12 @@
+import json
+import logging
 from datetime import date
 from typing import Any
 
 import psycopg
 import pytest
 
+import obs
 import pipeline
 from insights import Insights, NeedsReview
 from reports import REPORTS
@@ -306,3 +309,102 @@ def test_month_not_first_day_creates_no_row(stubs: Calls, conn: psycopg.Connecti
         pipeline.run_report("mbr", date(2026, 10, 15))
     assert runs(conn) == []
     assert stubs.build == []
+
+
+# --- Phase 8: run_step / run_end trace records (AC-5.1) --------------------------------
+
+
+def trace(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    """The pipeline's trace records, as the JSON a log file gets."""
+    return [
+        json.loads(obs.JsonFormatter().format(r))
+        for r in caplog.records
+        if r.name == "pipeline" and getattr(r, "event", None) is not None
+    ]
+
+
+def test_succeeded_run_logs_steps_then_run_end(
+    stubs: Calls, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    run = pipeline.claim_run("mbr", OCT)
+
+    pipeline.execute_run(run)
+
+    records = trace(caplog)
+    assert [(r["event"], r.get("step")) for r in records] == [
+        ("run_step", "build"),
+        ("run_step", "insights"),
+        ("run_step", "slides"),
+        ("run_end", None),
+    ]
+    for r in records:
+        assert (r["run_id"], r["report_type"], r["month"]) == (run.run_id, "mbr", "2026-10")
+        assert isinstance(r["ms"], int)
+    end = records[-1]
+    assert (end["status"], end["deck_id"]) == ("succeeded", "deck-xyz")
+    assert "error_type" not in end
+    assert "run_id" not in obs.current()  # the binding ends with execute_run
+
+
+def test_failed_run_logs_run_end_with_error_type_only(
+    stubs: Calls, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NFR-1: the record has the exception type, never its message."""
+    caplog.set_level(logging.INFO)
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("password=hunter2 at db.internal")
+
+    monkeypatch.setattr(pipeline, "generate_insights", boom)
+    run = pipeline.claim_run("mbr", OCT)
+    with pytest.raises(ValueError):
+        pipeline.execute_run(run)
+
+    records = trace(caplog)
+    assert [(r["event"], r.get("step")) for r in records] == [
+        ("run_step", "build"),
+        ("run_step", "insights"),  # the step that failed is closed too
+        ("run_end", None),
+    ]
+    end = records[-1]
+    assert (end["status"], end["error_type"], end["run_id"]) == (
+        "failed",
+        "ValueError",
+        run.run_id,
+    )
+    assert "deck_id" not in end
+    for r in caplog.records:
+        assert "hunter2" not in obs.JsonFormatter().format(r)
+
+
+def test_needs_review_run_logs_run_end_needs_review(
+    stubs: Calls, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.INFO)
+
+    def review(*args: Any) -> Insights:
+        raise NeedsReview("numbers not in facts: 999")
+
+    monkeypatch.setattr(pipeline, "generate_insights", review)
+    with pytest.raises(NeedsReview):
+        pipeline.run_report("mbr", OCT)
+
+    end = trace(caplog)[-1]
+    assert end["event"] == "run_end"
+    assert end["status"] == "needs_review"
+    assert "deck_id" not in end
+
+
+def test_run_records_keep_the_callers_context(
+    stubs: Calls, caplog: pytest.LogCaptureFixture
+) -> None:
+    """AC-2.1: a run started from a Slack turn carries that turn's transport/conversation."""
+    caplog.set_level(logging.INFO)
+    run = pipeline.claim_run("mbr", OCT)
+
+    with obs.bind(transport="slack", conversation="C1:1.0"):
+        pipeline.execute_run(run)
+
+    for r in trace(caplog):
+        assert (r["transport"], r["conversation"], r["run_id"]) == ("slack", "C1:1.0", run.run_id)

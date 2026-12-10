@@ -374,17 +374,17 @@ async def handle_message(body: dict[str, Any], client: SlackClient, deps: Deps) 
     event: dict[str, Any] = body.get("event", {})
     if event.get("bot_id") or event.get("subtype"):  # bots (incl. ourselves), edits, joins…
         return
-    event_id = body.get("event_id")
-    if event_id and not deps.seen.first_time(event_id):
-        obs.event(log, "slack_event", reason="duplicate", event_id=event_id)
-        return
     user, channel = event.get("user"), event.get("channel")
     if not user or not channel:
         return
+    event_id = body.get("event_id")
     # Everything logged from here on, including the turn, its tools and any run it starts,
     # carries this conversation. Bot messages and subtypes above aren't logged: in a DM that
     # would be every reply the bot posts itself.
     with obs.bind(transport="slack", conversation=":".join(conversation_key(event))):
+        if event_id and not deps.seen.first_time(event_id):  # a Slack retry of one we have
+            _slack_event("duplicate", event_id, user, channel)
+            return
         await _handle_user_message(event, event_id, user, channel, client, deps)
 
 

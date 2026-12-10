@@ -137,7 +137,7 @@ Conventions: `CLAUDE.md`. Design decisions: `docs/agent-plan.md` § 2.
     counters are passed through `_turn`.
   - `pipeline.py`: `_set_step` closes the previous step's timer. `execute_run` emits
     `run_end` on every way out.
-  - `bq.py`: duration and bytes on the existing line.
+  - `bq.py`: a `bq_query` record with bytes scanned, rows and duration.
   - `slack_app.py`: `handle_message` binds `transport`/`conversation` around the turn and
     emits the `slack_event` reasons. The existing `_trace` stays as it is.
   - `mcp_server.py`: `call_tool` binds `conversation = mcp:<request id>` and emits `mcp_call`.
