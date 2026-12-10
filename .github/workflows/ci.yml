@@ -1,0 +1,43 @@
+# Phase 6: the same gates as locally (`make check`, `make test`) on every PR into main.
+# No secrets: tests never call BigQuery, Google APIs, Ollama or Slack (CLAUDE.md § Testing).
+# Evals need Ollama and stay local.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_LOCKED: "1" # fail if uv.lock is out of date with pyproject.toml
+
+jobs:
+  check-and-test:
+    name: make check + make test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (Python from .python-version)
+        run: uv sync
+
+      - name: make check
+        run: make check
+
+      # Ubuntu runners have Docker, so the testcontainers Postgres tests run too.
+      - name: make test
+        run: make test
