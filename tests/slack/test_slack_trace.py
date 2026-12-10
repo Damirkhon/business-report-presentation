@@ -29,12 +29,6 @@ from tests.slack.test_slack_app import (
 TIMEOUT = 5.0
 
 
-def ctx_of(record: logging.LogRecord) -> dict[str, Any]:
-    """The context fields obs's record factory put on `record`."""
-    value: dict[str, Any] = getattr(record, "ctx")  # noqa: B009 - set dynamically by obs
-    return value
-
-
 def data_of(record: logging.LogRecord) -> dict[str, Any]:
     """A trace record's fields (`obs.event`)."""
     value: dict[str, Any] = getattr(record, "data")  # noqa: B009 - set dynamically by obs
@@ -152,8 +146,10 @@ async def test_turn_records_carry_transport_and_conversation(
     assert {"slack_event", "tool_call", "turn"} <= set(names)
     for r in caplog.records:
         if r.name in {"slack_app", "agent.loop", "agent.tools"}:
-            assert ctx_of(r)["transport"] == "slack"
-            assert ctx_of(r)["conversation"] == "C1:1.0"  # the thread, not the message ts
+            assert obs.record_context(r)["transport"] == "slack"
+            assert (
+                obs.record_context(r)["conversation"] == "C1:1.0"
+            )  # the thread, not the message ts
     assert "conversation" not in obs.current()
 
 
@@ -163,7 +159,7 @@ async def test_dm_conversation_is_the_channel(caplog: pytest.LogCaptureFixture) 
     )
 
     [record] = [r for r in caplog.records if getattr(r, "event", None) == "turn"]
-    assert ctx_of(record)["conversation"] == "D5"
+    assert obs.record_context(record)["conversation"] == "D5"
 
 
 async def test_concurrent_conversations_do_not_mix(caplog: pytest.LogCaptureFixture) -> None:
@@ -192,14 +188,16 @@ async def test_concurrent_conversations_do_not_mix(caplog: pytest.LogCaptureFixt
     seen = [r for r in caplog.records if r.name == "tests.slack.llm"]
     assert sorted(r.getMessage() for r in seen) == ["model sees alpha", "model sees beta"]
     for r in seen:
-        assert ctx_of(r)["conversation"] == expected[r.getMessage().split()[-1]]
+        assert obs.record_context(r)["conversation"] == expected[r.getMessage().split()[-1]]
     turns = [r for r in caplog.records if getattr(r, "event", None) == "turn"]
-    assert sorted((ctx_of(r)["conversation"], data_of(r)["text"]) for r in turns) == [
+    assert sorted((obs.record_context(r)["conversation"], data_of(r)["text"]) for r in turns) == [
         ("C1:1.0", "alpha"),
         ("C2:2.0", "beta"),
     ]
     accepted = [r for r in caplog.records if getattr(r, "event", None) == "slack_event"]
-    assert sorted((ctx_of(r)["conversation"], data_of(r)["channel"]) for r in accepted) == [
+    assert sorted(
+        (obs.record_context(r)["conversation"], data_of(r)["channel"]) for r in accepted
+    ) == [
         ("C1:1.0", "C1"),
         ("C2:2.0", "C2"),
     ]

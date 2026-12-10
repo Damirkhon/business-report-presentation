@@ -61,15 +61,24 @@ def current() -> dict[str, Any]:
     return fields
 
 
-# Every record gets `ctx` when it is created, in the thread and context that logged it. A
-# record factory rather than a handler filter: tests' caplog records carry it too.
+# Every record gets the context when it is created, in the thread and context that logged it.
+# A record factory rather than a handler filter: tests' caplog records carry it too. The
+# attribute name is private on purpose: a record factory reserves it process-wide, and
+# `extra={"<name>": ...}` anywhere would then raise.
+_CTX_ATTR = "_obs_ctx"
 _base_factory = logging.getLogRecordFactory()
 
 
 def _record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
     record = _base_factory(*args, **kwargs)
-    record.ctx = current()
+    setattr(record, _CTX_ATTR, current())
     return record
+
+
+def record_context(record: logging.LogRecord) -> dict[str, Any]:
+    """The context fields a record was created with ({} for records made elsewhere)."""
+    ctx = getattr(record, _CTX_ATTR, None)
+    return ctx if isinstance(ctx, dict) else {}
 
 
 logging.setLogRecordFactory(_record_factory)
@@ -113,12 +122,13 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "msg": record.getMessage(),
         }
-        out.update(getattr(record, "ctx", {}))
+        out.update(record_context(record))
         name = getattr(record, "event", None)
-        if name is not None:
+        if isinstance(name, str):
             out["event"] = name
-            data = getattr(record, "data", {})
-            out.update({k: v for k, v in data.items() if k not in out})
+            data = getattr(record, "data", None)
+            if isinstance(data, dict):  # a library's own extra={"event": ...} may differ
+                out.update({k: v for k, v in data.items() if k not in out})
         if record.exc_info:
             out["exc"] = self.formatException(record.exc_info)
         if record.stack_info:
@@ -134,7 +144,7 @@ class TextFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         line = super().format(record)
-        ctx = {k: v for k, v in getattr(record, "ctx", {}).items() if k != "transport"}
+        ctx = {k: v for k, v in record_context(record).items() if k != "transport"}
         if not ctx:
             return line
         first, sep, rest = line.partition("\n")  # keep tracebacks below the context
@@ -142,8 +152,9 @@ class TextFormatter(logging.Formatter):
 
 
 def log_path(name: str) -> str:
-    """A log file next to the code; `AGENT_LOG_FILE` overrides (e.g. a writable path in Docker)."""
-    return os.environ.get("AGENT_LOG_FILE") or str(ROOT / name)
+    """Where a transport's log file goes: `AGENT_LOG_DIR` (e.g. a writable path in Docker) or
+    next to the code. One file per process: two processes rotating one file lose lines."""
+    return str(Path(os.environ.get("AGENT_LOG_DIR") or ROOT) / name)
 
 
 def setup_logging(

@@ -27,6 +27,8 @@ services:
       MBR_TEMPLATE_ID: ${MBR_TEMPLATE_ID}
       OLLAMA_URL: http://host.docker.internal:11434/api/chat
       GOOGLE_APPLICATION_CREDENTIALS: /secrets/adc.json
+      LOG_FORMAT: ${LOG_FORMAT:-}
+      LOG_MESSAGE_TEXT: ${LOG_MESSAGE_TEXT:-}
     volumes:
       - ${HOME}/.config/gcloud/application_default_credentials.json:/secrets/adc.json:ro
 

@@ -77,11 +77,16 @@ FILE_2 = [
 ]
 
 
+# Records whose `ts` the later steps (sorting, --since) couldn't use (AC-8.1: skipped).
+BAD_TS = '{"ts": 5}\n{"ts": "garbage"}\n{"ts": "2026-12-10T10:00:00", "msg": "naive"}\n'
+
+
 @pytest.fixture
 def files(tmp_path: Path) -> list[Path]:
     one, two = tmp_path / "slider-agent-slack.log", tmp_path / "slider-agent.log"
     one.write_text(
-        "\n".join(json.dumps(r) for r in FILE_1) + "\nnot json at all\n\n", encoding="utf-8"
+        "\n".join(json.dumps(r) for r in FILE_1) + "\nnot json at all\n\n" + BAD_TS,
+        encoding="utf-8",
     )
     two.write_text(
         "\n".join(json.dumps(r) for r in FILE_2) + '\n[1, 2]\n{"no": "ts"}\n', encoding="utf-8"
@@ -102,13 +107,30 @@ def test_parse_line_rejects_non_records(line: str) -> None:
 
 
 def test_parse_line_accepts_a_record() -> None:
-    assert logview.parse_line('{"ts": "t", "msg": "ä"}') == {"ts": "t", "msg": "ä"}
+    line = '{"ts": "2026-12-10T10:00:00.000+00:00", "msg": "ä"}'
+    assert logview.parse_line(line) == {"ts": "2026-12-10T10:00:00.000+00:00", "msg": "ä"}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"ts": 5}',
+        '{"ts": null}',
+        '{"ts": "garbage"}',
+        '{"ts": "2026-12-10T10:00:00"}',  # naive: can't be compared with aware times
+        '{"ts": "2026-13-40T10:00:00+00:00"}',
+    ],
+)
+def test_parse_line_rejects_unusable_ts(line: str) -> None:
+    assert logview.parse_line(line) is None
 
 
 def test_read_merges_by_time_and_counts_bad_lines(files: list[Path]) -> None:
     records, bad = logview.read(files)
 
-    assert bad == 3  # "not json at all", "[1, 2]", a dict without ts; blank lines don't count
+    # "not json at all", "[1, 2]", a dict without ts, and the three BAD_TS lines; blank
+    # lines don't count
+    assert bad == 6
     assert len(records) == len(FILE_1) + len(FILE_2)
     assert times(records) == sorted(times(records))
     assert times(records)[:3] == ["00:00.000", "00:01.000", "00:02.000"]
@@ -285,13 +307,86 @@ def test_main_run_prints_the_run_and_its_turn(
     assert "turn" in lines[1] and 'tools=["generate_report"]' in lines[1]
     assert "run_step step=build" in lines[2]
     assert "run_end status=succeeded deck_id=d1" in lines[3]
-    assert "3 line(s)" in err
+    assert "6 line(s)" in err
 
 
 def test_main_conversation_filter(files: list[Path], capsys: pytest.CaptureFixture[str]) -> None:
     assert logview.main([*map(str, files), "--conversation", B, "--event", "turn"]) == 0
     [line] = capsys.readouterr().out.splitlines()
     assert B in line and "turn steps=1" in line
+
+
+def test_select_since_does_not_crash_on_a_file_with_bad_ts(files: list[Path]) -> None:
+    """Naive or garbage timestamps used to reach the --since comparison and raise."""
+    assert logview.main([*map(str, files), "--since", "1h"]) == 0
+
+
+def test_main_skips_a_missing_file_and_reads_the_others(
+    files: list[Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "gone.log"
+
+    assert logview.main([str(missing), str(files[1]), "--conversation", B]) == 0
+
+    out, err = capsys.readouterr()
+    assert f"no such log file: {missing}" in err
+    assert len(out.splitlines()) == 3  # conversation B, all in the second file
+
+
+def test_main_with_only_missing_files_returns_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "gone.log"
+
+    assert logview.main([str(missing)]) == 1
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert f"no such log file: {missing}" in err
+    assert "no log files found" not in err
+
+
+# --- read_new (--follow) -----------------------------------------------------------------
+
+
+def test_read_new_leaves_a_half_written_line_for_the_next_poll(tmp_path: Path) -> None:
+    path = tmp_path / "a.log"
+    path.write_bytes(b'{"n": 1}\n{"n": 2}\n{"n": ')
+
+    lines, offset = logview.read_new(path, 0)
+    assert lines == ['{"n": 1}', '{"n": 2}']
+    assert offset == len(b'{"n": 1}\n{"n": 2}\n')
+
+    assert logview.read_new(path, offset) == ([], offset)  # still incomplete
+
+    with path.open("ab") as f:
+        f.write('3, "s": "ä"}\n{"n": 4}\n'.encode())
+    lines, offset = logview.read_new(path, offset)
+    assert lines == ['{"n": 3, "s": "ä"}', '{"n": 4}']  # the partial line, whole
+    assert offset == path.stat().st_size
+
+
+def test_read_new_from_an_offset_returns_only_new_lines(tmp_path: Path) -> None:
+    path = tmp_path / "a.log"
+    path.write_text("old\n")
+    start = path.stat().st_size
+    with path.open("a") as f:
+        f.write("new\n")
+
+    assert logview.read_new(path, start) == (["new"], path.stat().st_size)
+
+
+def test_read_new_restarts_when_the_file_shrank(tmp_path: Path) -> None:
+    path = tmp_path / "a.log"
+    path.write_text("one\ntwo\nthree\n")
+    big = path.stat().st_size
+    path.write_text("x\n")  # rotated or truncated
+
+    assert logview.read_new(path, big) == (["x"], 2)
+
+
+def test_read_new_missing_file_keeps_the_offset(tmp_path: Path) -> None:
+    assert logview.read_new(tmp_path / "gone.log", 42) == ([], 42)
 
 
 def test_main_with_no_files_returns_1(

@@ -110,10 +110,28 @@ def execute_run(run: Run) -> str:
 
 
 def _execute_run(run: Run) -> str:
-    report_type = get_report(run.report_key)
-    steps = _Steps(run)
+    """Logs `run_end` from what `_run_and_record` actually returns or raises: a `_finish` that
+    fails (DB down) reads as failed with its own type. Not `sys.exc_info()`, which would also
+    see an exception the *caller* is handling. The type only: messages can carry internals."""
     elapsed = obs.timer()
     status, deck_id, error_type = "failed", None, None
+    try:
+        deck_id = _run_and_record(run)
+        status = "succeeded"
+        return deck_id
+    except BaseException as e:
+        status = "needs_review" if isinstance(e, NeedsReview) else "failed"
+        error_type = type(e).__name__
+        raise
+    finally:
+        obs.event(
+            log, "run_end", status=status, deck_id=deck_id, error_type=error_type, ms=elapsed()
+        )
+
+
+def _run_and_record(run: Run) -> str:
+    report_type = get_report(run.report_key)
+    steps = _Steps(run)
     try:
         steps.start("build")
         report = report_type.build(run.month)
@@ -138,22 +156,14 @@ def _execute_run(run: Run) -> str:
         steps.end()
     except NeedsReview as e:
         steps.end()
-        status, error_type = "needs_review", type(e).__name__
         _finish(run, "needs_review", error=str(e))
         raise
     except BaseException as e:  # BaseException: KeyboardInterrupt and task cancellation too
         steps.end()
-        error_type = type(e).__name__  # the type only: messages can carry internals (NFR-1)
         _finish(run, "failed", error=repr(e)[:1000])
         raise
-    else:
-        _finish(run, "succeeded", deck_id=new_deck)
-        status, deck_id = "succeeded", new_deck  # after _finish: if that fails, the run failed
-        return new_deck
-    finally:
-        obs.event(
-            log, "run_end", status=status, deck_id=deck_id, error_type=error_type, ms=elapsed()
-        )
+    _finish(run, "succeeded", deck_id=new_deck)
+    return new_deck
 
 
 def run_report(report_key: str, month: date) -> str:

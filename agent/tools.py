@@ -311,13 +311,16 @@ async def execute_tool(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
 
     Logs exactly one `tool_call` trace record per call, on every path (Phase 8)."""
     elapsed = obs.timer()
-    outcome, result = "cancelled", None
+    outcome, result = "error", None  # anything unexpected that escapes is an error
     try:
         result = await _execute(call, ctx)
         outcome = "error" if "error" in result else str(result.get("status", "ok"))
         return result
     except ConfirmationRequired:
         outcome = "input_required"
+        raise
+    except asyncio.CancelledError:
+        outcome = "cancelled"
         raise
     finally:
         obs.event(

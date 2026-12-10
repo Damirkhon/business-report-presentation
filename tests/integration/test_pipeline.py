@@ -408,3 +408,75 @@ def test_run_records_keep_the_callers_context(
 
     for r in trace(caplog):
         assert (r["transport"], r["conversation"], r["run_id"]) == ("slack", "C1:1.0", run.run_id)
+
+
+def test_run_end_ignores_an_exception_the_caller_is_handling(
+    stubs: Calls, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression: run_end once read sys.exc_info(), which also sees the caller's handled
+    exception, so a successful run called from an `except` block was logged as failed."""
+    caplog.set_level(logging.INFO)
+    run = pipeline.claim_run("mbr", OCT)
+
+    try:
+        raise LookupError("the caller's own, already handled")
+    except LookupError:
+        assert pipeline.execute_run(run) == "deck-xyz"
+
+    (end,) = [r for r in trace(caplog) if r["event"] == "run_end"]
+    assert (end["status"], end["deck_id"]) == ("succeeded", "deck-xyz")
+    assert "error_type" not in end
+
+
+class DBDown(Exception):
+    """Stands in for psycopg.OperationalError when recording the outcome fails."""
+
+
+def finish_fails_on(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
+    real = pipeline._finish
+
+    def finish(run: pipeline.Run, st: str, **kwargs: Any) -> None:
+        if st == status:
+            raise DBDown("connection to db.internal refused")
+        real(run, st, **kwargs)
+
+    monkeypatch.setattr(pipeline, "_finish", finish)
+
+
+def test_run_end_is_failed_when_recording_success_fails(
+    stubs: Calls, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What propagates decides run_end: the deck exists, but the run didn't succeed."""
+    caplog.set_level(logging.INFO)
+    finish_fails_on(monkeypatch, "succeeded")
+    run = pipeline.claim_run("mbr", OCT)
+
+    with pytest.raises(DBDown):
+        pipeline.execute_run(run)
+
+    end = trace(caplog)[-1]
+    assert end["event"] == "run_end"
+    assert (end["status"], end["error_type"], end["run_id"]) == ("failed", "DBDown", run.run_id)
+    assert "deck_id" not in end
+    assert [r for r in trace(caplog) if r["event"] == "run_end"] == [end]
+
+
+def test_run_end_is_failed_when_recording_needs_review_fails(
+    stubs: Calls, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.INFO)
+
+    def review(*args: Any) -> Insights:
+        raise NeedsReview("numbers not in facts: 999")
+
+    monkeypatch.setattr(pipeline, "generate_insights", review)
+    finish_fails_on(monkeypatch, "needs_review")
+    run = pipeline.claim_run("mbr", OCT)
+
+    with pytest.raises(DBDown):
+        pipeline.execute_run(run)
+
+    end = trace(caplog)[-1]
+    assert (end["event"], end["status"], end["error_type"]) == ("run_end", "failed", "DBDown")
+    for r in caplog.records:
+        assert "db.internal" not in obs.JsonFormatter().format(r)

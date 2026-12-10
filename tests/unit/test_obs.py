@@ -2,7 +2,7 @@
 docs/features/observability/SPEC.md FR-1, FR-2, FR-7, NFR-1).
 
 No I/O beyond `tmp_path`. Records are inspected through `caplog` (every record carries
-`record.ctx`, set by obs's record factory) and `obs.JsonFormatter`. Tests that call
+`obs.record_context(record)`, set by obs's record factory) and `obs.JsonFormatter`. Tests that call
 `setup_logging` use the `restore_logging` fixture so caplog keeps working afterwards.
 """
 
@@ -20,12 +20,6 @@ import pytest
 import obs
 
 log = logging.getLogger("tests.obs")
-
-
-def ctx_of(record: logging.LogRecord) -> dict[str, Any]:
-    """The context fields obs's record factory put on `record`."""
-    value: dict[str, Any] = getattr(record, "ctx")  # noqa: B009 - set dynamically by obs
-    return value
 
 
 def data_of(record: logging.LogRecord) -> dict[str, Any]:
@@ -160,9 +154,9 @@ def test_records_after_scope_have_no_fields(caplog: pytest.LogCaptureFixture) ->
     log.info("outside")
 
     inside, outside = ours(caplog)
-    assert ctx_of(inside) == {"conversation": "c1", "run_id": 5} | _transport()
-    assert "conversation" not in ctx_of(outside)
-    assert "run_id" not in ctx_of(outside)
+    assert obs.record_context(inside) == {"conversation": "c1", "run_id": 5} | _transport()
+    assert "conversation" not in obs.record_context(outside)
+    assert "run_id" not in obs.record_context(outside)
 
 
 def _transport() -> dict[str, Any]:
@@ -191,10 +185,10 @@ async def test_fields_reach_records_in_to_thread(caplog: pytest.LogCaptureFixtur
     await asyncio.to_thread(work)
 
     inside, after = ours(caplog)
-    assert ctx_of(inside)["conversation"] == "C1:1.0"
-    assert ctx_of(inside)["run_id"] == 7
-    assert ctx_of(inside)["transport"] == "slack"
-    assert "conversation" not in ctx_of(after)
+    assert obs.record_context(inside)["conversation"] == "C1:1.0"
+    assert obs.record_context(inside)["run_id"] == 7
+    assert obs.record_context(inside)["transport"] == "slack"
+    assert "conversation" not in obs.record_context(after)
 
 
 async def test_task_created_in_scope_keeps_fields_after_scope_ends(
@@ -218,8 +212,8 @@ async def test_task_created_in_scope_keeps_fields_after_scope_ends(
 
     turn_over, job_done = ours(caplog)
     assert turn_over.getMessage() == "turn over"
-    assert "conversation" not in ctx_of(turn_over)
-    assert ctx_of(job_done)["conversation"] == "C1:1.0"
+    assert "conversation" not in obs.record_context(turn_over)
+    assert obs.record_context(job_done)["conversation"] == "C1:1.0"
 
 
 async def test_concurrent_tasks_do_not_mix_fields(caplog: pytest.LogCaptureFixture) -> None:
@@ -235,7 +229,7 @@ async def test_concurrent_tasks_do_not_mix_fields(caplog: pytest.LogCaptureFixtu
     records = ours(caplog)
     assert len(records) == 20
     for r in records:
-        assert ctx_of(r)["conversation"] == r.getMessage().split()[0]
+        assert obs.record_context(r)["conversation"] == r.getMessage().split()[0]
     assert "conversation" not in obs.current()
 
 
@@ -405,23 +399,64 @@ def test_log_format_json_switches_stderr_to_json(
 
 
 def test_log_path_defaults_next_to_the_code(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AGENT_LOG_FILE", raising=False)
+    monkeypatch.delenv("AGENT_LOG_DIR", raising=False)
     path = obs.log_path("slider-agent-slack.log")
     assert path == str(obs.ROOT / "slider-agent-slack.log")
     assert Path(path).is_absolute()
 
 
-@pytest.mark.parametrize("override", ["", None])
-def test_log_path_ignores_an_empty_override(
-    monkeypatch: pytest.MonkeyPatch, override: str | None
-) -> None:
-    if override is None:
-        monkeypatch.delenv("AGENT_LOG_FILE", raising=False)
-    else:
-        monkeypatch.setenv("AGENT_LOG_FILE", override)
+def test_log_path_ignores_an_empty_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_LOG_DIR", "")
     assert obs.log_path("x.log") == str(obs.ROOT / "x.log")
 
 
-def test_log_path_honours_agent_log_file(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_log_path_honours_agent_log_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_LOG_DIR", "/var/log/slider")
+    assert obs.log_path("slider-agent-slack.log") == "/var/log/slider/slider-agent-slack.log"
+
+
+def test_log_path_ignores_agent_log_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AGENT_LOG_FILE is the REPL's own override; sharing it would put every transport's
+    process in one rotating file."""
+    monkeypatch.delenv("AGENT_LOG_DIR", raising=False)
     monkeypatch.setenv("AGENT_LOG_FILE", "/var/log/slider.log")
-    assert obs.log_path("slider-agent-slack.log") == "/var/log/slider.log"
+    assert obs.log_path("slider-agent-mcp.log") == str(obs.ROOT / "slider-agent-mcp.log")
+
+
+# --- regressions: records from code that doesn't know about obs --------------------------
+
+
+def test_third_party_extra_ctx_does_not_raise(caplog: pytest.LogCaptureFixture) -> None:
+    """The record factory must not reserve a public attribute name: `extra` may not
+    overwrite an existing attribute, so a library's extra={"ctx": ...} used to raise."""
+    with obs.bind(run_id=3):
+        log.info("x", extra={"ctx": 1})
+
+    (record,) = ours(caplog)
+    assert getattr(record, "ctx") == 1  # noqa: B009 - the library's own attribute
+    assert obs.record_context(record) == {"run_id": 3} | _transport()
+    assert as_json(record)["run_id"] == 3
+
+
+def test_record_context_of_a_foreign_record_is_empty() -> None:
+    record = logging.LogRecord("x", logging.INFO, __file__, 1, "m", None, None)
+    assert obs.record_context(record) == {}
+    setattr(record, "_obs_ctx", "not a dict")  # noqa: B010
+    assert obs.record_context(record) == {}
+
+
+def test_event_with_non_dict_data_formats(caplog: pytest.LogCaptureFixture) -> None:
+    log.info("x", extra={"event": "lib_event", "data": "not a dict"})
+
+    data = as_json(ours(caplog)[0])
+    assert data["event"] == "lib_event"
+    assert data["msg"] == "x"
+
+
+@pytest.mark.parametrize("name", [5, None, ["e"]])
+def test_non_string_event_is_not_an_event(caplog: pytest.LogCaptureFixture, name: Any) -> None:
+    log.info("x", extra={"event": name, "data": {"leak": 1}})
+
+    data = as_json(ours(caplog)[0])
+    assert "event" not in data
+    assert "leak" not in data

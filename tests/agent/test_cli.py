@@ -503,18 +503,33 @@ def test_run_sends_logs_to_a_file_not_the_chat(monkeypatch: pytest.MonkeyPatch) 
     seen = record_setup_logging(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
     monkeypatch.delenv("AGENT_LOG_FILE", raising=False)
+    monkeypatch.delenv("AGENT_LOG_DIR", raising=False)
 
     cli.run()
 
-    assert seen == [(("cli",), {"file": cli.LOG_FILE})]  # no stderr handler
-    assert os.path.isabs(cli.LOG_FILE)
-    assert cli.LOG_FILE == str(obs.ROOT / "slider-agent.log")
+    assert seen == [(("cli",), {"file": obs.log_path("slider-agent.log")})]  # no stderr
+    assert obs.log_path("slider-agent.log") == str(obs.ROOT / "slider-agent.log")
+    assert cli.LOG_FILE == "slider-agent.log"
+
+
+def test_agent_log_dir_moves_the_default_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    seen = record_setup_logging(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.delenv("AGENT_LOG_FILE", raising=False)
+    monkeypatch.setenv("AGENT_LOG_DIR", str(tmp_path))
+
+    cli.run()
+
+    assert seen == [(("cli",), {"file": str(tmp_path / "slider-agent.log")})]
 
 
 def test_agent_log_file_env_overrides_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = record_setup_logging(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
     monkeypatch.setenv("AGENT_LOG_FILE", "/tmp/elsewhere.log")
+    monkeypatch.setenv("AGENT_LOG_DIR", "/tmp/ignored-dir")
 
     cli.run()
 

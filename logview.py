@@ -32,11 +32,19 @@ Record = dict[str, Any]
 
 
 def parse_line(line: str) -> Record | None:
+    """A record, or None for anything else: not JSON, not an object, or no usable `ts` (an
+    ISO 8601 string with a timezone, which every later step relies on)."""
     try:
         record = json.loads(line)
     except ValueError:
         return None
-    return record if isinstance(record, dict) and "ts" in record else None
+    if not isinstance(record, dict) or not isinstance(record.get("ts"), str):
+        return None
+    try:
+        aware = datetime.fromisoformat(record["ts"]).tzinfo is not None
+    except ValueError:
+        return None
+    return record if aware else None
 
 
 def read(paths: Iterable[Path]) -> tuple[list[Record], int]:
@@ -142,20 +150,38 @@ def default_paths() -> list[Path]:
     return [p for name in DEFAULT_FILES if (p := ROOT / name).exists()]
 
 
+def read_new(path: Path, offset: int) -> tuple[list[str], int]:
+    """Complete lines written after `offset`, and the offset just past the last one.
+
+    A line still being written (no trailing newline yet) is left for the next poll, never
+    consumed half-done. A shrunken file (rotated or truncated) is read from the start, and a
+    file missing for a moment (between a rotation's rename and reopen) yields nothing.
+    """
+    try:
+        if path.stat().st_size < offset:
+            offset = 0
+        with path.open("rb") as f:
+            f.seek(offset)
+            chunk = f.read()
+    except FileNotFoundError:
+        return [], offset
+    end = chunk.rfind(b"\n") + 1  # 0 when there is no complete line yet
+    lines = chunk[:end].decode("utf-8", errors="replace").splitlines()
+    return lines, offset + end
+
+
 def _follow(paths: list[Path], keep: Any) -> Iterator[str]:
-    offsets = {p: p.stat().st_size for p in paths}
+    """New records as they arrive. Filters apply per record, so `--run` can't show the turn
+    that started a run here (it is logged after the run's first records): use it without
+    `--follow` for that. Lines written just before a rotation may be missed."""
+    offsets = {p: p.stat().st_size if p.exists() else 0 for p in paths}
     while True:
         for path in paths:
-            size = path.stat().st_size
-            if size < offsets[path]:  # rotated or truncated: start over
-                offsets[path] = 0
-            with path.open(encoding="utf-8", errors="replace") as f:
-                f.seek(offsets[path])
-                for line in f:
-                    record = parse_line(line)
-                    if record is not None and keep([record]):
-                        yield format_record(record)
-                offsets[path] = f.tell()
+            lines, offsets[path] = read_new(path, offsets[path])
+            for line in lines:
+                record = parse_line(line)
+                if record is not None and keep([record]):
+                    yield format_record(record)
         time.sleep(0.5)
 
 
@@ -169,9 +195,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--follow", action="store_true", help="keep printing new records")
     args = parser.parse_args(argv)
 
-    paths = args.files or default_paths()
+    missing = [p for p in args.files if not p.is_file()]
+    for p in missing:
+        print(f"no such log file: {p}", file=sys.stderr)
+    paths = [p for p in args.files if p.is_file()] if args.files else default_paths()
     if not paths:
-        print(f"no log files found in {ROOT}", file=sys.stderr)
+        if not args.files:
+            print(f"no log files found in {ROOT}", file=sys.stderr)
         return 1
 
     def keep(records: list[Record]) -> list[Record]:

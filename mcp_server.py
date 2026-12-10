@@ -252,7 +252,7 @@ def build_server(
 
 # --- process -----------------------------------------------------------------------------
 
-LOG_FILE = "slider-agent-mcp.log"  # next to the code (obs.log_path); AGENT_LOG_FILE overrides
+LOG_FILE = "slider-agent-mcp.log"  # in obs.log_path's directory (AGENT_LOG_DIR)
 
 
 async def _log_outcome(text: str) -> None:

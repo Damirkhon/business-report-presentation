@@ -28,17 +28,11 @@ from agent.loop import (
     Conversation,
     run_agent,
 )
-from agent.tools import ConfirmationRequired, ToolContext, execute_tool, short
+from agent.tools import HANDLERS, ConfirmationRequired, ToolContext, execute_tool, short
 from tests.agent.test_loop import ScriptedLLM, turn
 from tests.agent.test_tools import EXISTING, GEN, TODAY, Env, FakeClaim, FakeDB
 
 TIMEOUT = 5.0  # seconds; only reached when something is broken
-
-
-def ctx_of(record: logging.LogRecord) -> dict[str, Any]:
-    """The context fields obs's record factory put on `record`."""
-    value: dict[str, Any] = getattr(record, "ctx")  # noqa: B009 - set dynamically by obs
-    return value
 
 
 @pytest.fixture(autouse=True)
@@ -173,6 +167,52 @@ async def test_tool_call_confirmation_required_is_input_required_and_reraised(
     assert record["outcome"] == "input_required"
     assert "error" not in record
     assert env.claim.calls == []
+
+
+async def test_tool_call_keyboard_interrupt_in_a_handler_logs_error(
+    env: Env, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: a BaseException that isn't cancellation used to be logged as "cancelled"."""
+
+    async def interrupted(ctx: ToolContext) -> dict[str, Any]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setitem(HANDLERS, "list_report_types", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        await env.call("list_report_types", {})
+
+    record = one(caplog, "tool_call")
+    assert record["outcome"] == "error"
+    assert "error" not in record  # no result to take an error text from
+
+
+async def test_tool_call_system_exit_escaping_logs_error(
+    env: Env, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def exits(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
+        raise SystemExit(3)
+
+    monkeypatch.setattr("agent.tools._execute", exits)
+
+    with pytest.raises(SystemExit):
+        await env.call("generate_report", GEN)
+
+    assert one(caplog, "tool_call")["outcome"] == "error"
+
+
+async def test_tool_call_cancelled_error_raised_inside_logs_cancelled(
+    env: Env, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def cancelled(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("agent.tools._execute", cancelled)
+
+    with pytest.raises(asyncio.CancelledError):
+        await env.call("list_report_types", {})
+
+    assert one(caplog, "tool_call")["outcome"] == "cancelled"
 
 
 async def test_tool_call_cancelled_still_logs(env: Env, caplog: pytest.LogCaptureFixture) -> None:
@@ -363,7 +403,11 @@ async def test_records_during_a_run_carry_run_and_submitter_fields(
 
     working, notifying = [r for r in caplog.records if r.name == job_log.name]
     for record in (working, notifying):
-        assert ctx_of(record) == {"transport": "slack", "conversation": "C1:1.0", **RUN_FIELDS}
+        assert obs.record_context(record) == {
+            "transport": "slack",
+            "conversation": "C1:1.0",
+            **RUN_FIELDS,
+        }
     assert len(notes) == 1
     assert "run_id" not in obs.current()
 
@@ -385,4 +429,4 @@ async def test_failure_and_notification_failure_records_carry_run_fields(
     records = [r for r in caplog.records if r.name == "agent.jobs"]
     assert [r.levelno for r in records] == [logging.WARNING, logging.ERROR]
     for record in records:
-        assert {k: ctx_of(record)[k] for k in RUN_FIELDS} == RUN_FIELDS
+        assert {k: obs.record_context(record)[k] for k in RUN_FIELDS} == RUN_FIELDS

@@ -21,7 +21,7 @@ from agent.tools import ToolContext
 log = logging.getLogger(__name__)
 
 PROMPT = "you> "
-LOG_FILE = str(obs.ROOT / "slider-agent.log")  # default; AGENT_LOG_FILE overrides (e.g. Docker)
+LOG_FILE = "slider-agent.log"  # in obs.log_path's directory; AGENT_LOG_FILE overrides
 YES = {"y", "yes"}
 
 
@@ -116,7 +116,8 @@ async def main(llm: LLM | None = None, terminal: Terminal | None = None) -> None
 
 
 def log_file() -> str:
-    return os.environ.get("AGENT_LOG_FILE") or LOG_FILE
+    # AGENT_LOG_FILE is the REPL's own override (it predates AGENT_LOG_DIR); never shared.
+    return os.environ.get("AGENT_LOG_FILE") or obs.log_path(LOG_FILE)
 
 
 def run() -> None:

@@ -90,21 +90,31 @@ Conventions: `CLAUDE.md`. Design decisions: `docs/agent-plan.md` § 2.
   - MCP to `slider-agent-mcp.log`;
   - `main.py` to stderr only.
 
-  Paths are next to the repo root, and `AGENT_LOG_FILE` overrides the path as today. There is
-  one setup function for all of them.
+  The files sit next to the repo root, or in `AGENT_LOG_DIR` if it is set. `AGENT_LOG_FILE`
+  stays as the REPL's own override. (Changed after review: one variable shared by every
+  transport would make two processes rotate one file.) There is one setup function for all
+  of them.
 - **FR-8 Viewer.** `python -m logview [FILES…] [--run N] [--conversation C] [--event E]
   [--since 10m] [--follow]` prints matching records as one readable line each:
   - time, transport, conversation, run, event, then the key fields;
-  - `--run` also shows the records of the turn that started that run (matched through
-    `conversation`).
+  - `--run` also shows the `turn` record that started that run: the first turn in the same
+    `conversation` logged after the run's `tool_call`. With `--follow`, filters apply record
+    by record, so that turn isn't shown live.
   - By default it reads the three log files that exist.
   - **AC-8.1** On a fixture log with two interleaved conversations, `--conversation` returns
     only that conversation's lines, in order. `--run` returns the run's steps and the turn that
     started it. Malformed lines are skipped with a count on stderr, not a crash.
-- **NFR-1 No secrets.** Records never contain env values, tokens, credentials or full
-  exception messages from DB connection errors; tool errors keep using `short(...)`, and
-  `run_end` records the error type, not its text. The JSON formatter must not add
-  `record.__dict__` wholesale, only known fields.
+- **NFR-1 No secrets.**
+  - No record contains env values, tokens or credentials.
+  - Trace-record fields carry error *types* (`run_end`) or `short(...)` text (`tool_call`),
+    never raw exception messages.
+  - Full tracebacks go only into the `exc` key of WARNING-and-above records (a failed run or
+    turn), in local files. That is the one place a library's error text may appear, and it's
+    what makes a failed run debuggable.
+  - The JSON formatter writes only known keys, never `record.__dict__` wholesale.
+  - `tool_call.args` is what the model sent. With `LOG_MESSAGE_TEXT=0` a model could still
+    put text there; the tools' arguments are enums, months, limits and flags, so it can't put
+    much.
 - **NFR-2 Cheap.** Logging adds no blocking I/O in `async def` beyond the existing file
   handlers. No new dependencies: stdlib `logging`, `json`, `contextvars`.
 - **NFR-3 Stdout stays clean.** MCP's stdout carries only the protocol, and the REPL's stdout
