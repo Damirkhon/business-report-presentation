@@ -551,7 +551,9 @@ async def test_job_notifications_land_in_the_thread_that_started_them(
         ),
         TIMEOUT,
     )
-    assert jobs.active == 2
+    # Both runs were submitted. Not `jobs.active == 2`: the stub runs end as soon as both
+    # reach the barrier, so on a slow machine they can be finished already (CI saw 0).
+    assert len(stub_pipeline) == 2
     await asyncio.wait_for(jobs.wait(), TIMEOUT)
 
     assert sorted(m for _, m, _ in stub_pipeline) == [date(2025, 9, 1), date(2025, 10, 1)]

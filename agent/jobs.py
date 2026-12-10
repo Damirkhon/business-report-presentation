@@ -42,7 +42,7 @@ class JobRunner:
     @property
     def active(self) -> int:
         """Runs submitted and not yet finished (running or waiting for a slot)."""
-        return len(self._tasks)
+        return sum(not t.done() for t in self._tasks)
 
     def submit(self, run: pipeline.Run, notify: Notify | None = None) -> None:
         """Start `run` in the background. `notify` overrides the runner's for this run only
@@ -54,9 +54,14 @@ class JobRunner:
         task.add_done_callback(self._tasks.discard)
 
     async def wait(self) -> None:
-        """Wait for every submitted run to finish (used on exit and in tests)."""
-        while self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        """Wait for every submitted run to finish (used on exit and in tests).
+
+        Only unfinished tasks are awaited. A finished task leaves `_tasks` through its done
+        callback, which runs a loop iteration later, and gathering only finished tasks never
+        yields to the loop: `while self._tasks` would then spin forever (it hung CI).
+        """
+        while pending := [t for t in self._tasks if not t.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def _run(self, run: pipeline.Run, notify: Notify) -> None:
         # Cancellation (only at shutdown) is not caught: a queued run never starts (its row
