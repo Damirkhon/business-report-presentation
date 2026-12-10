@@ -1,7 +1,7 @@
 """Real Postgres for integration tests: one testcontainers container per session.
 
-Each test gets an empty `report_runs` (truncated, ids restarted) and `DATABASE_URL`
-pointing at the container. Tests that need other databases create them in the same
+Each test gets an empty `report_runs` and `agent_conversations` (truncated, ids restarted)
+and `DATABASE_URL` pointing at the container. Tests that need other databases create them in the same
 container via `make_database`.
 """
 
@@ -38,7 +38,7 @@ def postgres_url() -> Iterator[str]:
 @pytest.fixture
 def database_url(postgres_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     with psycopg.connect(postgres_url, autocommit=True) as conn:
-        conn.execute("TRUNCATE report_runs RESTART IDENTITY")
+        conn.execute("TRUNCATE report_runs, agent_conversations RESTART IDENTITY")
     monkeypatch.setenv("DATABASE_URL", postgres_url)
     yield postgres_url
 

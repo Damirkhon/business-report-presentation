@@ -297,6 +297,7 @@ class Stubs:
     def __init__(self) -> None:
         self.existing: dict[str, Any] | None = None  # what db.latest_succeeded returns
         self.claims: list[tuple[str, date, bool]] = []  # (key, month, replace)
+        self.origins: list[dict[str, Any] | None] = []  # origin per claim
         self.executed: list[pipeline.Run] = []
         self.release = threading.Event()
         self.release.set()  # execute_run returns at once unless a test clears it
@@ -310,8 +311,11 @@ def stubs(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stubs]:
         assert fn is db.latest_succeeded, f"unexpected DB read {fn!r}"
         return s.existing
 
-    def fake_claim(key: str, month: date, *, replace: bool = True) -> pipeline.Run:
+    def fake_claim(
+        key: str, month: date, *, replace: bool = True, origin: dict[str, Any] | None = None
+    ) -> pipeline.Run:
         s.claims.append((key, month, replace))
+        s.origins.append(origin)
         return pipeline.Run(
             run_id=41, report_key=key, month=month, template_id="tmpl-1", replace=replace
         )
@@ -356,6 +360,7 @@ async def test_generate_flow_posts_deck_link(stubs: Stubs) -> None:
         }
     ]
     assert stubs.claims == [("mbr", SEP, False)]  # a plain request never replaces a deck
+    assert stubs.origins == [None]  # AC-4.1: a REPL run has no origin
     assert [r.run_id for r in stubs.executed] == [41]
     assert output.count(READY) == 1
     assert output.index(READY) < output.index("bye")

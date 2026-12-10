@@ -1,4 +1,5 @@
-"""A database migrated 001 → 002 → 003 must have the same structure as a fresh schema.sql."""
+"""A database migrated 001 → … → 004 must have the same structure as a fresh schema.sql (AC-1.1):
+every public table, with its columns, indexes and constraints."""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -18,14 +19,26 @@ def apply(url: str, files: list[Path]) -> None:
             conn.execute(f.read_text())
 
 
+def tables(url: str) -> list[str]:
+    with psycopg.connect(url) as conn:
+        rows = conn.execute(
+            """
+            SELECT table_name FROM information_schema.tables
+            WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+            ORDER BY table_name
+            """
+        ).fetchall()
+    return [r[0] for r in rows]
+
+
 def columns(url: str) -> list[tuple]:
     with psycopg.connect(url) as conn:
         return conn.execute(
             """
-            SELECT column_name, data_type, is_nullable, column_default
+            SELECT table_name, column_name, data_type, is_nullable, column_default
             FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = 'report_runs'
-            ORDER BY column_name
+            WHERE table_schema = 'public'
+            ORDER BY table_name, column_name
             """
         ).fetchall()
 
@@ -34,9 +47,9 @@ def indexes(url: str) -> list[tuple]:
     with psycopg.connect(url) as conn:
         return conn.execute(
             """
-            SELECT indexname, indexdef FROM pg_indexes
-            WHERE schemaname = 'public' AND tablename = 'report_runs'
-            ORDER BY indexname
+            SELECT tablename, indexname, indexdef FROM pg_indexes
+            WHERE schemaname = 'public'
+            ORDER BY tablename, indexname
             """
         ).fetchall()
 
@@ -45,9 +58,11 @@ def constraints(url: str) -> list[tuple]:
     with psycopg.connect(url) as conn:
         return conn.execute(
             """
-            SELECT contype, pg_get_constraintdef(oid) FROM pg_constraint
-            WHERE conrelid = 'public.report_runs'::regclass
-            ORDER BY contype, pg_get_constraintdef(oid)
+            SELECT c.conrelid::regclass::text, c.contype, pg_get_constraintdef(c.oid)
+            FROM pg_constraint c
+            JOIN pg_namespace n ON n.oid = c.connamespace
+            WHERE n.nspname = 'public'
+            ORDER BY 1, 2, 3
             """
         ).fetchall()
 
@@ -57,6 +72,7 @@ def test_migration_files_are_the_expected_chain() -> None:
         "001_init.sql",
         "002_report_type.sql",
         "003_report_type_no_default.sql",
+        "004_agent_conversations.sql",
     ]
 
 
@@ -65,16 +81,28 @@ def test_migrations_match_schema(make_database: Callable[[], str]) -> None:
     apply(fresh, [ROOT / "schema.sql"])
     apply(migrated, MIGRATIONS)
 
-    # Column order differs (ALTER TABLE appends report_type), so compare by name.
+    assert tables(migrated) == tables(fresh) == ["agent_conversations", "report_runs"]
+    # Column order differs (ALTER TABLE appends columns), so compare by name.
     assert columns(migrated) == columns(fresh)
     assert indexes(migrated) == indexes(fresh)
     assert constraints(migrated) == constraints(fresh)
 
-    names = {c[0] for c in columns(fresh)}
-    assert "report_type" in names
-    assert {i[0] for i in indexes(fresh)} == {
-        "report_runs_pkey",
-        "one_running_run_per_type_month",
+    cols = {(c[0], c[1]): c[2:] for c in columns(fresh)}
+    assert ("report_runs", "report_type") in cols
+    assert cols[("report_runs", "origin")] == ("jsonb", "YES", None)
+    assert cols[("agent_conversations", "key")][:2] == ("text", "NO")
+    assert cols[("agent_conversations", "transport")][:2] == ("text", "NO")
+    assert cols[("agent_conversations", "messages")][:2] == ("jsonb", "NO")
+    assert cols[("agent_conversations", "updated_at")] == (
+        "timestamp with time zone",
+        "NO",
+        "now()",
+    )
+    assert {(i[0], i[1]) for i in indexes(fresh)} == {
+        ("report_runs", "report_runs_pkey"),
+        ("report_runs", "one_running_run_per_type_month"),
+        ("agent_conversations", "agent_conversations_pkey"),
+        ("agent_conversations", "agent_conversations_updated_at"),
     }
 
 

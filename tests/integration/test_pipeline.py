@@ -144,6 +144,30 @@ def test_deck_exists_marks_failed_and_reraises(
     assert pipeline.run_report("mbr", OCT) == "deck-xyz"
 
 
+def origin_of(conn: psycopg.Connection, run_id: int) -> Any:
+    row = conn.execute("SELECT origin FROM report_runs WHERE id = %s", (run_id,)).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_claim_run_stores_origin(stubs: Calls, conn: psycopg.Connection) -> None:
+    origin = {"transport": "slack", "channel": "C0123", "thread_ts": "1765432100.000100"}
+    run = pipeline.claim_run("mbr", OCT, replace=False, origin=origin)
+    assert origin_of(conn, run.run_id) == origin
+    assert runs(conn) == [("mbr", OCT, "running", "started", None, None, None)]
+
+
+def test_claim_run_without_origin_stores_null(stubs: Calls, conn: psycopg.Connection) -> None:
+    run = pipeline.claim_run("mbr", OCT)
+    assert origin_of(conn, run.run_id) is None
+
+
+def test_run_report_stores_null_origin(stubs: Calls, conn: psycopg.Connection) -> None:
+    """AC-4.1: the batch path (main.py) records no origin."""
+    pipeline.run_report("mbr", OCT)
+    assert conn.execute("SELECT origin FROM report_runs").fetchall() == [(None,)]
+
+
 def test_claim_twice_is_already_running(stubs: Calls, conn: psycopg.Connection) -> None:
     pipeline.claim_run("mbr", OCT)
     with pytest.raises(RuntimeError, match="already running"):

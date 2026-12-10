@@ -39,9 +39,10 @@ never import `pipeline`, `db` or `agent/`.
 | `agent/llm.py` | `LLM` protocol; `OpenAICompatLLM` (OpenAI SDK → Ollama `/v1`, `reasoning_effort="none"`) |
 | `agent/tools.py` | Tool schemas + validation, `execute_tool` (errors become `{"error"}`; only `ConfirmationRequired` passes through), `ToolContext` |
 | `agent/jobs.py` | `JobRunner`: background `execute_run`, one notification per run |
+| `agent/persistence.py` | What a transport keeps in Postgres: `PgConversationRepo` (`agent_conversations`), `interrupt_runs` |
 | `agent/loop.py` | `run_agent`: system prompt (month table computed in code), step limit, history trim |
 | `agent/cli.py` | Terminal chat: `python -m agent.cli` |
-| `slack_app.py` | Slack bot (Socket Mode): mentions in allow-listed channels + DMs, Yes/No buttons for D5, per-thread conversations in memory (1 h TTL) |
+| `slack_app.py` | Slack bot (Socket Mode): mentions in allow-listed channels + DMs, Yes/No buttons for D5, per-thread conversations (in memory 1 h, in Postgres 7 days idle); on startup reports runs a restart interrupted |
 | `mcp_server.py` | MCP server (stdio) for Claude Desktop: the same 4 tools from `TOOL_SCHEMAS`, D5 via elicitation in both protocol eras; no qwen. Started by `scripts/mcp-server.sh` |
 | `tests/`, `evals/` | pytest suite; model-behaviour evals (not part of pytest) |
 
@@ -65,7 +66,9 @@ No `src/`, no installable package.
   checked). Tool errors return `{"error": ...}` to the model, never raise. Side effects that
   replace existing work need human confirmation enforced by the harness, not the prompt.
 - **Run statuses**: `running → succeeded | failed | needs_review`; at most one `running` row
-  per `(report_type, month)`, enforced by a partial unique index.
+  per `(report_type, month)`, enforced by a partial unique index. `origin` (JSONB) records
+  who asked (Slack channel + thread), NULL from the REPL, MCP and `main.py`; never shown to
+  the model.
 - **Logging**: `logging.getLogger(__name__)` in modules; `print` only for CLI output and
   `__main__` debug blocks. Processes call `obs.setup_logging(...)` (never `basicConfig`):
   files get JSON lines, stderr gets text. A transport binds who is asking with
@@ -89,7 +92,8 @@ docker compose exec -T db psql -U mbr -d mbr < migrations/NNN_name.sql
 uv run python main.py mbr 2026-10-01
 uv run python -m agent.cli       # chat with slider-agent (needs Ollama running)
 uv run python slack_app.py       # slider-agent in Slack (needs Ollama + SLACK_* env; bot must be
-                                 # invited to a channel to hear mentions there)
+                                 # invited to a channel to hear mentions there). ONE bot process
+                                 # at a time: on startup it fails its runs still `running`
 scripts/mcp-server.sh            # MCP server over stdio; Claude Desktop runs it (config in
                                  # docs/features/mcp-server/SPEC.md). Logs: slider-agent-mcp.log
 uv run python -m logview --run 20  # log timeline; also --conversation C, --event turn,

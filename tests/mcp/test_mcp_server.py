@@ -238,6 +238,7 @@ async def test_started_run_is_submitted_with_mcp_note(
     assert data["run_id"] == 42
     assert data["note"] == mcp_server.STARTED_NOTE  # no "posted when ready" promise over MCP
     assert claim.calls == [("mbr", SEP, False)]
+    assert claim.origins == [None]  # AC-4.1: an MCP run has no origin
     assert [(r.run_id, r.report_key, r.month) for r in jobs.submitted] == [(42, "mbr", SEP)]
 
 
