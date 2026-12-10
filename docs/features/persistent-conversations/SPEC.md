@@ -125,18 +125,22 @@ Conventions: `CLAUDE.md`. Design decisions: `docs/agent-plan.md` § 2 (D5, D7).
 - **`agent/tools.py`:** `ToolContext.origin`, and `_claim(key, month, replace, confirmed,
   origin)`. Neither the tool schema nor the results change, so no eval re-run is needed.
 - **`slack_app.py`:**
-  - A `ConversationRepo` Protocol (`load`, `save`, `purge`, all async). `PgConversationRepo`
-    wraps the `db` functions in `asyncio.to_thread`. Tests pass an in-memory fake, so
-    `tests/slack/` needs no Docker.
-  - `ConversationStore(repo, ttl, clock)`:
-    - `async get(key) -> Entry` returns the in-memory entry if there is one. Otherwise it
-      loads from the repo (falling back to empty on error, AC-2.3) and caches it.
+  - A `ConversationRepo` Protocol (`load`, `save`, `purge`, all async). Tests pass an
+    in-memory fake, so `tests/slack/` needs no Docker. The Postgres implementation is
+    `PgConversationRepo` in **`agent/persistence.py`**, along with `interrupt_runs(transport)`:
+    a transport reaches `db` only through `agent/` (CLAUDE.md layering).
+  - `ConversationStore(repo=None, ttl, clock)`. Without a repo it keeps conversations in
+    memory only, as before:
+    - `get(key) -> Entry` stays synchronous.
+    - `async restore(key, entry) -> bool`, called under `entry.lock` so concurrent first
+      messages load once, loads the stored history into a new entry once. It returns whether
+      this turn may save. A failed load (DB down) returns False and isn't marked loaded, so
+      the next turn retries. That way a short history never overwrites the stored one.
     - `async save(key, entry)` trims and saves; an error logs a warning.
+    - `async purge(older_than)`.
     - The key string is `slack:` + `":".join(conversation_key(event))`.
-  - **Race:** `get` for a key not in memory must not load twice concurrently. Take the entry's
-    lock before loading, or create the entry first and load under its lock.
-  - `handle_message`: `entry = await store.get(key)`, then under `entry.lock` run the turn,
-    then `await store.save(key, entry)`.
+  - `handle_message`: under `entry.lock`, `may_save = await store.restore(...)`, then run the
+    turn, then save if `may_save` and the turn didn't raise.
   - The `ToolContext` gets `origin={"transport": "slack", "channel": channel, "thread_ts":
     thread}`.
   - In `main()`, before `handler.start_async()`:
@@ -145,8 +149,9 @@ Conventions: `CLAUDE.md`. Design decisions: `docs/agent-plan.md` § 2 (D5, D7).
     3. post the notices;
     4. start the hourly purge task, keeping a reference to it.
 - **Files:**
-  - Add: `migrations/004_agent_conversations.sql`.
+  - Add: `migrations/004_agent_conversations.sql`, `agent/persistence.py`.
   - Change: `schema.sql`, `db.py`, `pipeline.py`, `agent/tools.py`, `slack_app.py`,
+    `evals/world.py` (its fake `claim_run` takes `origin`),
     `CLAUDE.md` (layout row, one bot process, retention), `docs/agent-plan.md`.
   - Must **not** change: `agent/loop.py` (`run_agent` already commits only on success),
     `agent/cli.py`, `mcp_server.py` behaviour, tool schemas and the prompt.

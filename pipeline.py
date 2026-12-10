@@ -38,10 +38,17 @@ class Run:
     replace: bool = True
 
 
-def claim_run(report_key: str, month: date, *, replace: bool = True) -> Run:
+def claim_run(
+    report_key: str,
+    month: date,
+    *,
+    replace: bool = True,
+    origin: dict[str, Any] | None = None,
+) -> Run:
     """Validate configuration, then record a `running` run.
 
     Configuration errors raise before any row exists, so they never show up as failed runs.
+    `origin` records who asked (e.g. a Slack channel and thread) on the run row.
     """
     report_type = get_report(report_key)  # ValueError on unknown types
     if month.day != 1:
@@ -51,7 +58,7 @@ def claim_run(report_key: str, month: date, *, replace: bool = True) -> Run:
         raise RuntimeError(f"Set {report_type.template_env} to this report's template ID")
 
     with db.connect() as conn:
-        run_id = db.start_run(conn, report_key, month)  # RuntimeError if already running
+        run_id = db.start_run(conn, report_key, month, origin)  # RuntimeError if running
     return Run(
         run_id=run_id,
         report_key=report_key,

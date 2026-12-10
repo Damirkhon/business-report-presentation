@@ -56,6 +56,8 @@ class ToolContext:
     jobs: JobSubmitter
     confirm: Callable[[str], Awaitable[bool]]  # asks the human; the model can't answer it
     today: Callable[[], date] = field(default=date.today)
+    # Who asked, stored on the run row (Slack: channel + thread). Never shown to the model.
+    origin: dict[str, Any] | None = None
 
 
 # --- validation ------------------------------------------------------------------------
@@ -106,14 +108,20 @@ def _query[T](fn: Callable[..., T], *args: Any) -> T:
         return fn(conn, *args)
 
 
-def _claim(key: str, month: date, replace: bool, confirmed: str | None) -> pipeline.Run:
+def _claim(
+    key: str,
+    month: date,
+    replace: bool,
+    confirmed: str | None,
+    origin: dict[str, Any] | None = None,
+) -> pipeline.Run:
     """Claim the run; allow replacing only the deck the user confirmed (or none was known).
 
     The check and the confirmation happen before the claim, and a confirmation can wait two
     minutes: another user's run may finish meanwhile with a new deck nobody agreed to trash.
     Once claimed, no other run for this month can start, so re-checking here is final.
     """
-    run = pipeline.claim_run(key, month, replace=replace)
+    run = pipeline.claim_run(key, month, replace=replace, origin=origin)
     if replace:
         try:
             latest = _query(db.latest_succeeded, key, month)
@@ -208,7 +216,9 @@ async def generate_report(
 
     # replace=regenerate: a plain request never trashes a deck, even one that appears while
     # this run is working (another user's run); a known deck was confirmed above (D5).
-    run = await asyncio.to_thread(_claim, key, m, regenerate, confirmed)  # may raise "running"
+    run = await asyncio.to_thread(  # may raise "running"
+        _claim, key, m, regenerate, confirmed, ctx.origin
+    )
     ctx.jobs.submit(run)
     return {
         **base,

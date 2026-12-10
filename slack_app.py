@@ -18,21 +18,26 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
 import obs
 from agent.jobs import JobRunner, Notify
 from agent.llm import LLM, OpenAICompatLLM, SerializedLLM, ToolCall
-from agent.loop import Conversation, run_agent
+from agent.loop import MAX_HISTORY, Conversation, run_agent, trim_history
+from agent.persistence import PgConversationRepo, interrupt_runs
 from agent.tools import ToolContext
+from reports import REPORTS
 
 if TYPE_CHECKING:  # the transport talks to agent/ only (CLAUDE.md layering)
     import pipeline
 
 log = logging.getLogger(__name__)
 
-CONVERSATION_TTL = 60 * 60  # seconds idle before a conversation is forgotten
+CONVERSATION_TTL = 60 * 60  # seconds idle before a conversation leaves memory
+CONVERSATION_RETENTION_DAYS = 7  # days idle before a stored conversation is deleted
+PURGE_EVERY = 60 * 60  # seconds between retention purges while the bot runs
 SEEN_EVENTS_TTL = 10 * 60  # Slack retries arrive within minutes
 RATE_LIMIT, RATE_WINDOW = 10, 5 * 60  # messages per user per window (seconds)
 REACTION = "eyes"
@@ -143,14 +148,80 @@ class Entry:
     conversation: Conversation = field(default_factory=Conversation)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_used: float = 0.0
+    loaded: bool = False  # stored history restored (or there is no store)
+
+
+class ConversationRepo(Protocol):
+    """Where conversations persist (Phase 9). Keys are strings like `slack:C0123:1765.0001`."""
+
+    async def load(self, key: str) -> list[dict[str, Any]] | None: ...
+
+    async def save(self, key: str, messages: list[dict[str, Any]]) -> None: ...
+
+    async def purge(self, older_than: timedelta) -> int: ...
+
+
+def storage_key(key: Key) -> str:
+    return "slack:" + ":".join(key)
 
 
 class ConversationStore:
-    """Conversations in memory, dropped after `ttl` seconds idle (checked on access)."""
+    """Conversations in memory, dropped after `ttl` seconds idle (checked on access), backed
+    by a `ConversationRepo` when given one: the first turn after a restart reloads a thread.
 
-    def __init__(self, ttl: float = CONVERSATION_TTL, clock: Clock = time.monotonic) -> None:
-        self._ttl, self._clock = ttl, clock
+    Without a repo (tests, or by choice) it is memory only, as before Phase 9.
+    """
+
+    def __init__(
+        self,
+        repo: ConversationRepo | None = None,
+        ttl: float = CONVERSATION_TTL,
+        clock: Clock = time.monotonic,
+    ) -> None:
+        self._repo, self._ttl, self._clock = repo, ttl, clock
         self._entries: dict[Key, Entry] = {}
+
+    async def restore(self, key: Key, entry: Entry) -> bool:
+        """Load the thread's stored history into a new entry, once. Call under `entry.lock`,
+        so two first messages can't load twice. Returns whether this turn may save: False if
+        loading failed (DB down), so a short history never overwrites the stored one."""
+        if entry.loaded or self._repo is None:
+            entry.loaded = True
+            return True
+        try:
+            messages = await self._repo.load(storage_key(key))
+        except Exception:
+            log.warning("could not load conversation %s; going on without it", key, exc_info=True)
+            obs.event(log, "conversation_load", hit="error")
+            return False  # not marked loaded: the next turn tries again
+        entry.loaded = True
+        if messages is None:
+            obs.event(log, "conversation_load", hit="new", messages=0)
+        elif isinstance(messages, list) and all(isinstance(m, dict) for m in messages):
+            entry.conversation.messages = messages
+            obs.event(log, "conversation_load", hit="db", messages=len(messages))
+        else:
+            log.warning("stored conversation %s has an unexpected shape; ignoring it", key)
+            obs.event(log, "conversation_load", hit="corrupt")
+        return True
+
+    async def save(self, key: Key, entry: Entry) -> None:
+        """Persist the trimmed history; a failure is logged, never raised into the turn."""
+        if self._repo is None:
+            return
+        try:
+            await self._repo.save(
+                storage_key(key), trim_history(entry.conversation.messages, MAX_HISTORY)
+            )
+        except Exception:
+            log.warning("could not save conversation %s", key, exc_info=True)
+
+    async def purge(self, older_than: timedelta) -> int:
+        if self._repo is None:
+            return 0
+        deleted = await self._repo.purge(older_than)
+        obs.event(log, "conversation_purge", deleted=deleted)
+        return deleted
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -432,16 +503,23 @@ async def _handle_user_message(
         confirm=(
             deps.confirmations.asker(channel, thread, user) if deps.confirmations else no_confirm
         ),
+        # On the run row, so a restart can tell this thread its run was interrupted.
+        origin={"transport": "slack", "channel": channel, "thread_ts": thread},
     )
-    entry = deps.store.get(conversation_key(event))
+    key = conversation_key(event)
+    entry = deps.store.get(key)
     async with entry.lock:
+        may_save = await deps.store.restore(key, entry)
         try:
             reply = await run_agent(entry.conversation, text, ctx, deps.llm, _trace)
         except Exception as e:  # a bug in one turn must not reach Slack as a traceback
-            log.exception("turn failed in %s", conversation_key(event))
+            log.exception("turn failed in %s", key)
             reply = FAILED.format(type(e).__name__)
+            may_save = False  # run_agent kept nothing from this turn
         finally:
             deps.store.touch(entry)
+        if may_save:
+            await deps.store.save(key, entry)
     await post(client, channel, thread, reply)
 
 
@@ -502,12 +580,60 @@ async def main() -> None:
     jobs = JobRunner(notify=_unrouted)
 
     # The bot's own user id, to strip its mention from messages. Placeholder until auth_test.
-    deps = Deps(llm=llm, jobs=jobs, bot_user_id="", allowed_channels=channels)
+    store = ConversationStore(PgConversationRepo("slack"))
+    deps = Deps(llm=llm, jobs=jobs, bot_user_id="", allowed_channels=channels, store=store)
     app = build_app(deps, bot_token)
     deps.confirmations = Confirmations(app.client)
     deps.bot_user_id = (await app.client.auth_test())["user_id"]
     log.info("connected as %s; allowed channels: %s", deps.bot_user_id, sorted(channels) or "none")
-    await AsyncSocketModeHandler(app, app_token).start_async()
+    await recover(app.client, store, lambda: interrupt_runs("slack"))
+    purger = asyncio.create_task(purge_forever(store))  # referenced: lives as long as main
+    try:
+        await AsyncSocketModeHandler(app, app_token).start_async()
+    finally:
+        purger.cancel()
+
+
+INTERRUPTED_NOTICE = "❌ {label} was interrupted by a restart (run {run_id}). Ask again to retry."
+
+
+async def recover(
+    client: SlackClient,
+    store: ConversationStore,
+    interrupted: Callable[[], Awaitable[list[dict[str, Any]]]],
+) -> None:
+    """Startup (Phase 9): forget threads idle past retention, then fail this bot's runs that a
+    restart cut short and tell each one's thread. Every step logs and carries on: the bot
+    starts even with the DB down. Assumes one bot process (a second would fail our runs)."""
+    try:
+        await store.purge(timedelta(days=CONVERSATION_RETENTION_DAYS))
+    except Exception:
+        log.warning("could not purge old conversations", exc_info=True)
+    try:
+        rows = await interrupted()
+    except Exception:
+        log.warning("could not check for interrupted runs", exc_info=True)
+        return
+    for row in rows:
+        origin = row.get("origin") or {}
+        report = REPORTS.get(row["report_type"])
+        label = f"{report.title if report else row['report_type']} for {row['month']:%B %Y}"
+        with obs.bind(run_id=row["id"], report_type=row["report_type"]):
+            obs.event(log, "run_interrupted", channel=origin.get("channel"))
+        channel = origin.get("channel")
+        if channel:
+            text = INTERRUPTED_NOTICE.format(label=label, run_id=row["id"])
+            await post(client, channel, origin.get("thread_ts"), text)
+
+
+async def purge_forever(store: ConversationStore, every: float = PURGE_EVERY) -> None:
+    """Retention while the bot runs: purge once per `every` seconds; errors are logged."""
+    while True:
+        await asyncio.sleep(every)
+        try:
+            await store.purge(timedelta(days=CONVERSATION_RETENTION_DAYS))
+        except Exception:
+            log.warning("could not purge old conversations", exc_info=True)
 
 
 async def _unrouted(text: str) -> None:
