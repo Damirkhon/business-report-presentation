@@ -420,8 +420,8 @@ What the first real Slack run (run 22, a confirmed regenerate) showed:
   included.
 - **The first model call of a session is slow:** 10 s for two steps (the model loading),
   then about 3 s per step.
-- **CI caught nothing new, but test-author found a gap:** a duplicate Slack event was logged
-  without its user, channel or conversation. Fixed and tested.
+- **Writing the tests found a gap:** a duplicate Slack event was logged without its user,
+  channel or conversation. Fixed and tested.
 
 ### Phase 9 — Persistent conversations (`feature/p9-persistent-conversations`, SPEC first)
 1. `agent_messages` table keyed by conversation (transport + channel + thread), one row per
