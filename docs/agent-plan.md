@@ -22,8 +22,8 @@ reasoning behind it.
 | 6 CI | `feature/p6-ci` | ✅ done |
 | 7 MCP server | `feature/p7-mcp-server` | ✅ done |
 | 8 Observability | `feature/p8-observability` | ✅ done |
-| 9 Persistent conversations | `feature/p9-persistent-conversations` | ⏭ next |
-| 10 Production shape | `feature/p10-production` | planned |
+| 9 Persistent conversations | `feature/p9-persistent-conversations` | ✅ done |
+| 10 Production shape | `feature/p10-production` | ⏭ next |
 
 Phase 0 delivered: secrets ignored in git and Docker; `schema.sql` matches the
 `report_type` migration; one dependency source (`pyproject.toml` + `uv.lock`, dev group);
@@ -423,7 +423,7 @@ What the first real Slack run (run 22, a confirmed regenerate) showed:
 - **Writing the tests found a gap:** a duplicate Slack event was logged without its user,
   channel or conversation. Fixed and tested.
 
-### Phase 9 — Persistent conversations (`feature/p9-persistent-conversations`, SPEC first)
+### Phase 9 — Persistent conversations (`feature/p9-persistent-conversations`, SPEC first) ✅
 1. `agent_messages` table keyed by conversation (transport + channel + thread), one row per
    message in order; `migrations/NNN_agent_messages.sql` and `schema.sql`, kept equivalent.
 2. `ConversationStore` reads and writes through it (`asyncio.to_thread`); the per-
@@ -437,6 +437,28 @@ What the first real Slack run (run 22, a confirmed regenerate) showed:
 
 **Done when:** restart the bot, reply in an existing thread, and the agent still knows the
 earlier messages ("redo it" redoes the right report).
+
+*Delivered:* spec at `docs/features/persistent-conversations/SPEC.md`. It differs from the
+plan above in three ways:
+- **One row per conversation, not one per message.** `agent_conversations` holds a thread's
+  trimmed history as JSONB, so a save is one upsert and the trim stays in code.
+- **Retention:** 7 days idle. The bot purges hourly.
+- **Interrupted runs are reported.** `report_runs.origin` (JSONB) records who asked: the
+  Slack channel and thread, or NULL from the REPL, MCP and `main.py`. On startup the bot
+  fails its own runs still `running` and posts "❌ … was interrupted by a restart (run N)" in
+  each run's thread. This assumes one bot process at a time; Phase 10 revisits it for
+  rolling deploys.
+
+Other details:
+- **Memory first, then the database.** A thread's history is kept in memory for 1 h and
+  loaded from the database on its first message after a restart.
+- **A database failure never breaks a reply.** If the load fails, the bot answers without
+  history and doesn't save that turn, so the stored history isn't overwritten.
+- **Transports still never import `db`.** `agent/persistence.py` holds the Postgres repo.
+
+Manual check: the October thread survived a restart, and "yes" brought up the replace
+buttons. Run 25 was restarted mid-run, got the notice in its thread and is `failed` in the
+database. A Yes pressed again after the question was answered says "expired", as designed.
 
 ### Phase 10 — Production shape (`feature/p10-production`, SPEC first)
 1. Bot on Cloud Run: Socket Mode needs an always-on instance (min instances 1, CPU always

@@ -204,12 +204,12 @@ Conventions: `CLAUDE.md`. Design decisions: `docs/agent-plan.md` § 2 (D5, D7).
   is what makes "redo it" work.
 
 ## Definition of Done
-- [ ] All AC-* covered by passing tests
-- [ ] `make check` clean, `make test` green, CI green on the PR
-- [ ] `schema.sql` and migrations equivalent, and migration 004 applied to the local DB
-- [ ] `CLAUDE.md` / `docs/agent-plan.md` updated (layout, one bot process, retention, status,
+- [x] All AC-* covered by passing tests
+- [ ] `make check` clean, `make test` green, CI green on the PR (local gates done; CI pending)
+- [x] `schema.sql` and migrations equivalent, and migration 004 applied to the local DB
+- [x] `CLAUDE.md` / `docs/agent-plan.md` updated (layout, one bot process, retention, status,
       Delivered note)
-- [ ] Manually verified in Slack:
+- [x] Manually verified in Slack:
   - In a thread, "make the ops report for October", then restart the bot, then "redo it" in
     the same thread: the bot knows which report and asks to confirm.
   - Start a report, restart the bot before it finishes: the thread gets the "interrupted by a
