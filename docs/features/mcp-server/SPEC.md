@@ -72,8 +72,10 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
     within `CONFIRM_TIMEOUT` (120 s, as in Slack; handshake era) → `declined`, and nothing is
     claimed.
   - **AC-3.5** If the client didn't declare the form-elicitation capability, the server asks
-    nothing and returns `declined`. The `note` says the deck can be regenerated from Slack or
-    the terminal.
+    nothing, claims nothing, and returns a tool **error**: the client can't confirm, so
+    regenerate from Slack or the terminal. (Changed during implementation: `declined` with its
+    shared note, "the user chose to keep the existing deck", would be untrue, because nobody was
+    asked.)
   - **AC-3.6** The REPL and Slack are unaffected: their `confirm` never raises
     `ConfirmationRequired`, and all their tests pass unchanged.
 - **FR-3b Replays are safe.** In the modern era `generate_report` runs again from the start on
@@ -122,14 +124,12 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
   - `call_tool(name, arguments)` → `execute_tool(ToolCall(id=<request id>, name=name,
     arguments=arguments), ctx)` with `ctx = ToolContext(jobs=jobs,
     confirm=elicit_confirm(session))`, built per request.
-  - `agent/tools.py`, two small changes, both transport-agnostic:
-    1. Add `class ConfirmationRequired(Exception)`, which carries the question. `execute_tool`
-       re-raises it (an `except ConfirmationRequired: raise` before the generic `except
-       Exception`) instead of turning it into `{"error": ...}`. Its docstring says a `confirm`
-       may raise it to mean "can't answer now; ask and call again".
-    2. The `declined` note may say *how* to regenerate when the client can't confirm
-       (AC-3.5). It's shared with the REPL and Slack, so keep it short and re-run the
-       `redo-declined` eval case.
+  - `agent/tools.py`, one small, transport-agnostic change: add
+    `class ConfirmationRequired(Exception)`, which carries the question. `execute_tool`
+    re-raises it (an `except ConfirmationRequired: raise` before the generic `except
+    Exception`) instead of turning it into `{"error": ...}`. Its docstring says a `confirm` may
+    raise it to mean "can't answer now; ask and call again". The `declined` note stays as it
+    is: a client without elicitation gets a `ToolError` from `confirm` instead (AC-3.5).
 - **Files:**
   - Add: `mcp_server.py`, `scripts/mcp-server.sh` (executable), `tests/mcp/`.
   - Change: `pyproject.toml`/`uv.lock` (`mcp` dependency), `CLAUDE.md` (layout row,
@@ -174,7 +174,7 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
    `instructions`, with tests (via `test-author`).
 3. `ConfirmationRequired` in `agent/tools.py`, plus its `execute_tool` test.
 4. Elicitation `confirm` for both eras: capability check, timeout, fingerprint,
-   `InputRequiredResult`, and every answer mapped to a bool. The `declined` note wording. Tests
+   `InputRequiredResult`, every answer mapped to a bool, and a `ToolError` without elicitation. Tests
    in both eras.
 5. `main()`, logging to a file, `scripts/mcp-server.sh`, the stdout test.
 6. Manual check in Claude Desktop (DoD), then docs: `CLAUDE.md`, plan status, Delivered note.
@@ -186,7 +186,7 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
 - Remote or HTTP transport, auth, multiple users.
 - Push notifications when a run finishes, MCP resources and prompts, and progress reporting.
 - Evals for Claude's tool use.
-- Changing the REPL or Slack behaviour (except the shared `declined` note).
+- Changing the REPL or Slack behaviour.
 
 ## Open questions
 - **Which era does Claude Desktop negotiate, and does it support elicitation?** Without
@@ -203,7 +203,6 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
 - [ ] `make check` clean, `make test` green, CI green on the PR
 - [ ] `CLAUDE.md` and `docs/agent-plan.md` updated (transport list, layout, command, status,
       Delivered note)
-- [ ] `redo-declined` eval still passes (only needed if the `declined` note changed)
 - [ ] Manually verified in Claude Desktop:
   - "make the ops report for October" → started;
   - "is it done?" → the deck link;
