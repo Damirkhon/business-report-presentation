@@ -204,11 +204,12 @@ Conventions: `CLAUDE.md`. Design decisions: `docs/agent-plan.md` § 2.
   viewer awkward.
 
 ## Definition of Done
-- [ ] All AC-* covered by passing tests
+- [x] All AC-* covered by passing tests
 - [ ] `make check` clean, `make test` green, CI green on the PR
-- [ ] `CLAUDE.md` and `docs/agent-plan.md` updated (logging convention, viewer command, env
+- [x] `CLAUDE.md` and `docs/agent-plan.md` updated (logging convention, viewer command, env
       flags, status, Delivered note)
-- [ ] Manually verified:
+- [x] Manually verified in a Slack DM (run 22). The `LOG_MESSAGE_TEXT=0` item is covered by
+      tests (AC-4.1), not by hand:
   - one Slack request ("make the ops report for October"), then
     `python -m logview --conversation <channel:thread>` shows the event, the turn, the
     tool call and the run's steps with timings, through to `run_end`;
