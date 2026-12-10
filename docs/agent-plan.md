@@ -20,8 +20,8 @@ reasoning behind it.
 | 4 Second report type (ops) | `feature/p4-ops-report` | ✅ done |
 | 5 Slack | `feature/p5-slack` | ✅ done |
 | 6 CI | `feature/p6-ci` | ✅ done |
-| 7 MCP server | `feature/p7-mcp-server` | ⏭ next |
-| 8 Observability | `feature/p8-observability` | planned |
+| 7 MCP server | `feature/p7-mcp-server` | ✅ done |
+| 8 Observability | `feature/p8-observability` | ⏭ next |
 | 9 Persistent conversations | `feature/p9-persistent-conversations` | planned |
 | 10 Production shape | `feature/p10-production` | planned |
 
@@ -351,6 +351,37 @@ Merging only when the check is green is a convention (`CLAUDE.md` § Git workflo
 
 **Done when:** in Claude Desktop, "make the ops report for October" starts a run, "is it
 done?" returns the deck link, and "redo it" asks before replacing.
+
+*Delivered:* spec at `docs/features/mcp-server/SPEC.md`. `mcp_server.py` is the third
+transport.
+- **Tools:** built from `TOOL_SCHEMAS` and called through `execute_tool`, so validation and
+  errors are the same as in the REPL and Slack.
+- **Instructions:** built in code from `REPORTS` and today's date (D10).
+- **Unchanged:** `agent/loop.py` and the qwen prompt; the client brings its own model.
+- **`agent/` changes:** only `ConfirmationRequired`, which `execute_tool` lets through.
+
+What was learned:
+- **The SDK (`mcp` 2.3.0) speaks two protocol eras, and D5 had to work in both.**
+  - Up to 2025-11-25, the server asks with elicitation in the middle of the tool call.
+  - In 2026-07-28 it can't. The tool returns `InputRequiredResult`, and the client calls again
+    with the answer, which re-runs `generate_report` from the start. That is safe because
+    nothing before `confirm` has side effects.
+  - The answer only counts if a hash of the question (`request_state`) still matches, so an
+    answer about an older deck is never used.
+  - A client without elicitation gets an error, not `declined`: nobody chose to keep the deck.
+- **Claude Desktop couldn't run the server.** macOS blocks the processes it starts from
+  reading `~/Desktop` and `~/Documents`, even with Claude's Desktop permission on. The manual
+  check ran in Claude Code instead. Claude Desktop needs the repo elsewhere, such as `~/code`.
+  Its log did show the older ("legacy") protocol era.
+- **The manual check in Claude Code passed.**
+  - Start, status, link: Claude polled `get_report_status` on its own when asked.
+  - Redo: the server got an accepted elicitation, and only then claimed the run with
+    `replace=True`.
+  - An unknown report type was refused.
+  - One run failed first on an expired Google sign-in (`RefreshError`, unrelated to MCP).
+- **Nothing is pushed when a run ends.** The result goes to `slider-agent-mcp.log`, and the user
+  asks for the status. A real run took about 3½ minutes, not the "about a minute" the notes
+  say.
 
 ### Phase 8 — Observability (`feature/p8-observability`)
 1. Structured (JSON) logs behind a flag (`LOG_FORMAT=json`); plain text stays the default

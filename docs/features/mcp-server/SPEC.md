@@ -15,9 +15,13 @@ change: tool names, schemas and validation (D6); the code still asks a human bef
 deck (D5); and a run starts at once and finishes in the background (D4).
 
 Decisions made in the interview:
-- **Client:** Claude Desktop, launched as a local stdio server.
+- **Client:** Claude Desktop, launched as a local stdio server. *Changed during the manual
+  check:* macOS blocks the processes Claude Desktop starts from reading `~/Desktop` and
+  `~/Documents`, even with Claude's Desktop permission on, and this repo lives under `~/Desktop`.
+  The check ran in **Claude Code** instead (`claude mcp add slider-agent -- …/scripts/mcp-server.sh`).
+  Claude Desktop needs the repo outside those folders (for example `~/code`).
 - **Confirmation:** use MCP *elicitation* in both protocol eras (see below). If the client
-  doesn't support it, the server answers `declined`.
+  doesn't support it, the tool returns an error (AC-3.5).
 - **Config:** a committed wrapper script loads `.env`, so the client config holds no secrets.
 - **Tools:** all four.
 
@@ -199,11 +203,12 @@ Conventions: `CLAUDE.md`. Design decisions D1–D10: `docs/agent-plan.md` § 2.
   repeatedly. Leave it as is unless the manual check shows polling loops.
 
 ## Definition of Done
-- [ ] All AC-* covered by passing tests in `tests/mcp/`
+- [x] All AC-* covered by passing tests in `tests/mcp/`
 - [ ] `make check` clean, `make test` green, CI green on the PR
-- [ ] `CLAUDE.md` and `docs/agent-plan.md` updated (transport list, layout, command, status,
+- [x] `CLAUDE.md` and `docs/agent-plan.md` updated (transport list, layout, command, status,
       Delivered note)
-- [ ] Manually verified in Claude Desktop:
+- [x] Manually verified in Claude Code (Claude Desktop couldn't read the repo, see Context),
+      asking for March instead of October:
   - "make the ops report for October" → started;
   - "is it done?" → the deck link;
   - "redo it" → a confirmation (or the no-elicitation error, if the client can't ask);
