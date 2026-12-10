@@ -4,7 +4,7 @@ Learning project: monthly business-report decks (Google Slides) built from the p
 `thelook_ecommerce` BigQuery dataset, with LLM-written insights, and an agent ("slider-agent")
 you can ask for reports in plain language — terminal first, then Slack.
 
-Roadmap and design decisions: `docs/agent-plan.md` (phases 0–6, decisions D1–D10).
+Roadmap and design decisions: `docs/agent-plan.md` (phases 0–10, decisions D1–D10).
 Per-feature specs: `docs/features/<slug>/SPEC.md`.
 
 ## Architecture in one picture
