@@ -364,6 +364,7 @@ async def test_active_counts_running_and_queued(stub_execute: Callable[..., None
     await asyncio.wait_for(runner.wait(), TIMEOUT)
 
     assert runner.active == 0
+    await asyncio.sleep(0)  # done callbacks run one loop iteration after a task finishes
     assert runner._tasks == set()  # done tasks are discarded, not kept forever
     assert len(notes.texts) == 2
 
@@ -432,4 +433,24 @@ async def test_cancelled_queued_run_never_executes_or_notifies(
     assert executed == [1]
     assert len(notes.texts) == 1
     assert deck_url("deck-1") in notes.texts[0]
+    assert runner.active == 0
+
+
+@pytest.mark.timeout(5)
+async def test_wait_returns_when_runs_finished_before_their_callbacks_ran() -> None:
+    """Regression (hung CI): two runs finish in the same loop iteration, and `wait()` starts
+    before their done callbacks have removed them from the set. Gathering only finished
+    tasks never yields to the loop, so the old `while self._tasks` spun forever and even
+    `asyncio.wait_for` couldn't fire. Only pytest-timeout ends it."""
+    runner = JobRunner(Recorder())
+
+    async def finished_run() -> None:
+        return None
+
+    for _ in range(2):
+        task = asyncio.create_task(finished_run())
+        await task  # finished, and its discard callback will never run
+        runner._tasks.add(task)
+
+    await runner.wait()
     assert runner.active == 0
