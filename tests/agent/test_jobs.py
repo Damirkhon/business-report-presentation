@@ -15,7 +15,7 @@ from datetime import date
 import pytest
 
 import pipeline
-from agent.jobs import JobRunner
+from agent.jobs import JobRunner, report_label
 from agent.tools import MAX_ERROR_CHARS
 from insights import NeedsReview
 from reports import REPORTS
@@ -454,3 +454,15 @@ async def test_wait_returns_when_runs_finished_before_their_callbacks_ran() -> N
 
     await runner.wait()
     assert runner.active == 0
+
+
+# --- report_label: shared with slack_app's "interrupted by a restart" notice ---------------
+
+
+def test_report_label_known_key_uses_the_title() -> None:
+    assert report_label("mbr", SEP) == f"{TITLE} for September 2026"
+    assert report_label("ops", date(2026, 1, 1)) == f"{REPORTS['ops'].title} for January 2026"
+
+
+def test_report_label_unknown_key_falls_back_to_the_key() -> None:
+    assert report_label("retired", date(2025, 12, 1)) == "retired for December 2025"

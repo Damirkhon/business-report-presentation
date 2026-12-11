@@ -135,3 +135,34 @@ async def test_generate_without_template_id_creates_no_row(
     assert "MBR_TEMPLATE_ID" in result["error"]
     assert count_rows(conn) == 0
     assert agent.jobs.submitted == []
+
+
+# --- Phase 9: origin (AC-4.1) --------------------------------------------------------------
+
+SLACK = {"transport": "slack", "channel": "C0123", "thread_ts": "1765432100.000100"}
+
+
+async def test_generate_stores_context_origin_and_tools_never_show_it(
+    agent: Agent, conn: psycopg.Connection
+) -> None:
+    agent.ctx = ToolContext(
+        jobs=agent.jobs, confirm=agent.confirm, today=lambda: TODAY, origin=SLACK
+    )
+    started = await agent.call("generate_report", {"report_type": "mbr", "month": "2026-09"})
+    assert started["status"] == "started"
+    assert "origin" not in started
+    row = conn.execute("SELECT origin FROM report_runs WHERE id = %s", (started["run_id"],))
+    assert row.fetchone() == (SLACK,)
+
+    status = await agent.call("get_report_status", {"report_type": "mbr", "month": "2026-09"})
+    recent = await agent.call("list_recent_reports", {})
+    assert status["status"] == "running"
+    assert "origin" not in status
+    assert len(recent["reports"]) == 1
+    assert "origin" not in recent["reports"][0]
+
+
+async def test_generate_without_origin_stores_null(agent: Agent, conn: psycopg.Connection) -> None:
+    started = await agent.call("generate_report", {"report_type": "mbr", "month": "2026-09"})
+    row = conn.execute("SELECT origin FROM report_runs WHERE id = %s", (started["run_id"],))
+    assert row.fetchone() == (None,)

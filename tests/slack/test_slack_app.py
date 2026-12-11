@@ -519,7 +519,9 @@ def stub_pipeline(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, date, bool
     def no_existing_deck(fn: Callable[..., Any], *args: Any) -> None:
         return None
 
-    def claim(key: str, month: date, *, replace: bool = True) -> pipeline.Run:
+    def claim(
+        key: str, month: date, *, replace: bool = True, origin: dict[str, Any] | None = None
+    ) -> pipeline.Run:
         claims.append((key, month, replace))
         return pipeline.Run(
             run_id=len(claims), report_key=key, month=month, template_id="t", replace=replace
@@ -602,7 +604,9 @@ async def test_regenerate_of_existing_deck_is_declined_and_nothing_claimed(
     def existing_deck(fn: Callable[..., Any], *args: Any) -> dict[str, Any]:
         return {"deck_id": "old-deck"}
 
-    def claim(key: str, month: date, *, replace: bool = True) -> pipeline.Run:
+    def claim(
+        key: str, month: date, *, replace: bool = True, origin: dict[str, Any] | None = None
+    ) -> pipeline.Run:
         raise AssertionError("nothing may be claimed without a yes")
 
     monkeypatch.setattr("agent.tools._query", existing_deck)

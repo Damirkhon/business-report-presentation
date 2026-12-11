@@ -6,6 +6,7 @@ from typing import Any
 import psycopg
 import pytest
 
+import db
 import obs
 import pipeline
 from insights import Insights, NeedsReview
@@ -142,6 +143,30 @@ def test_deck_exists_marks_failed_and_reraises(
     assert finished_at is not None
     # the month is free again: a later run can claim it
     assert pipeline.run_report("mbr", OCT) == "deck-xyz"
+
+
+def origin_of(conn: psycopg.Connection, run_id: int) -> Any:
+    row = conn.execute("SELECT origin FROM report_runs WHERE id = %s", (run_id,)).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_claim_run_stores_origin(stubs: Calls, conn: psycopg.Connection) -> None:
+    origin = {"transport": "slack", "channel": "C0123", "thread_ts": "1765432100.000100"}
+    run = pipeline.claim_run("mbr", OCT, replace=False, origin=origin)
+    assert origin_of(conn, run.run_id) == origin
+    assert runs(conn) == [("mbr", OCT, "running", "started", None, None, None)]
+
+
+def test_claim_run_without_origin_stores_null(stubs: Calls, conn: psycopg.Connection) -> None:
+    run = pipeline.claim_run("mbr", OCT)
+    assert origin_of(conn, run.run_id) is None
+
+
+def test_run_report_stores_null_origin(stubs: Calls, conn: psycopg.Connection) -> None:
+    """AC-4.1: the batch path (main.py) records no origin."""
+    pipeline.run_report("mbr", OCT)
+    assert conn.execute("SELECT origin FROM report_runs").fetchall() == [(None,)]
 
 
 def test_claim_twice_is_already_running(stubs: Calls, conn: psycopg.Connection) -> None:
@@ -480,3 +505,31 @@ def test_run_end_is_failed_when_recording_needs_review_fails(
     assert (end["event"], end["status"], end["error_type"]) == ("run_end", "failed", "DBDown")
     for r in caplog.records:
         assert "db.internal" not in obs.JsonFormatter().format(r)
+
+
+def test_execute_run_after_interrupt_keeps_failed_and_warns(
+    stubs: Calls, conn: psycopg.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The run's thread outlived a restart: its late outcome is dropped, with a warning."""
+    run = pipeline.claim_run(
+        "mbr", OCT, origin={"transport": "slack", "channel": "C1", "thread_ts": "1.0"}
+    )
+    db.interrupt_runs(conn, "slack")
+
+    assert pipeline.execute_run(run) == "deck-xyz"
+
+    [(_, _, status, step, deck_id, error, _)] = runs(conn)
+    assert (status, step, deck_id, error) == ("failed", "started", None, db.INTERRUPTED)
+    [warning] = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "no longer running" in r.getMessage()
+    ]
+    assert str(run.run_id) in warning.getMessage() and "succeeded" in warning.getMessage()
+
+
+def test_finish_of_a_running_run_does_not_warn(
+    stubs: Calls, caplog: pytest.LogCaptureFixture
+) -> None:
+    pipeline.run_report("mbr", OCT)
+    assert not [r for r in caplog.records if "no longer running" in r.getMessage()]

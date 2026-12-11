@@ -420,7 +420,9 @@ def claims(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, date, bool]]:
     def existing_deck(fn: Callable[..., Any], *args: Any) -> dict[str, Any]:
         return {"deck_id": "old-deck"}
 
-    def claim(key: str, month: date, *, replace: bool = True) -> pipeline.Run:
+    def claim(
+        key: str, month: date, *, replace: bool = True, origin: dict[str, Any] | None = None
+    ) -> pipeline.Run:
         recorded.append((key, month, replace))
         return pipeline.Run(
             run_id=len(recorded), report_key=key, month=month, template_id="t", replace=replace

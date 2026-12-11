@@ -61,9 +61,18 @@ class FakeDB:
 class FakeClaim:
     def __init__(self) -> None:
         self.calls: list[tuple[str, date, bool]] = []  # (key, month, replace)
+        self.origins: list[dict[str, Any] | None] = []  # one per call, same order
 
-    def __call__(self, key: str, month: date, *, replace: bool = True) -> pipeline.Run:
+    def __call__(
+        self,
+        key: str,
+        month: date,
+        *,
+        replace: bool = True,
+        origin: dict[str, Any] | None = None,
+    ) -> pipeline.Run:
         self.calls.append((key, month, replace))
+        self.origins.append(origin)
         return pipeline.Run(
             run_id=42, report_key=key, month=month, template_id="tmpl", replace=replace
         )

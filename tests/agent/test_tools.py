@@ -82,9 +82,18 @@ class FakeClaim:
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
         self.calls: list[tuple[str, date, bool]] = []  # (key, month, replace)
+        self.origins: list[dict[str, Any] | None] = []  # one per call, same order
 
-    def __call__(self, key: str, month: date, *, replace: bool = True) -> pipeline.Run:
+    def __call__(
+        self,
+        key: str,
+        month: date,
+        *,
+        replace: bool = True,
+        origin: dict[str, Any] | None = None,
+    ) -> pipeline.Run:
         self.calls.append((key, month, replace))
+        self.origins.append(origin)
         if self.error is not None:
             raise self.error
         return pipeline.Run(
