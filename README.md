@@ -86,7 +86,7 @@ SDK, pytest + testcontainers, ruff, mypy, GitHub Actions.
 
 ### 2. Configure
 
-Create a `.env` in the repo root (git-ignored):
+Copy `.env.example` to `.env` in the repo root (git-ignored) and fill it in:
 
 ```bash
 DATABASE_URL=postgresql://mbr:mbr_local@127.0.0.1:5432/mbr   # the local db below
